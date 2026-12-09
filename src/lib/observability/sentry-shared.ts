@@ -199,9 +199,12 @@ function scrubSpanName(name: string): string {
 }
 
 function scrubAttributeValue(value: unknown, key: string): unknown {
-  if (isObj(value) && "value" in value) {
+  // Atributo tipado ({ value, unit }): limpa só o valor. Qualquer outro objeto ou array
+  // (ex.: parâmetros do console) passa pelo mesmo redact, com a lista de chaves e os regex.
+  if (isObj(value) && "value" in value && Object.keys(value).every((k) => k === "value" || k === "unit" || k === "type")) {
     return { ...value, value: scrubAttributeValue(value.value, key) };
   }
+  if (value && typeof value === "object") return redact(value);
   if (typeof value !== "string") return value;
   return /url|target|path|route/i.test(key) && !/\s/.test(value)
     ? scrubUrl(value)

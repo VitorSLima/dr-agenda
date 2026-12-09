@@ -139,6 +139,57 @@ describe("correções do ciclo 1 de QA", () => {
   });
 });
 
+describe("correções do ciclo 2 de QA (atributos com objeto)", () => {
+  it("scrubLog redige objetos e arrays aninhados nos atributos (parâmetros do console)", () => {
+    const out = scrubLog({
+      level: "error",
+      message: "falha ao cobrar",
+      attributes: {
+        "sentry.message.parameter.0": { info: { email: "a@b.com", ok: "sim" } },
+        lista: [{ cpf: "123.456.789-09" }, "ligar (11) 98765-4321"],
+        "sentry.origin": "auto.log.console",
+      },
+    } as never)!;
+    const json = JSON.stringify(out);
+    for (const s of ["a@b.com", "123.456.789-09", "98765"]) expect(json).not.toContain(s);
+    expect(out.attributes?.["sentry.message.parameter.0"]).toEqual({ info: { email: REDACTED, ok: "sim" } });
+    expect(out.attributes?.["sentry.origin"]).toBe("auto.log.console");
+  });
+
+  it("atributo tipado { value, unit } continua limpando só o valor", () => {
+    const out = scrubLog({
+      level: "info",
+      message: "x",
+      attributes: { duration: { value: 12, unit: "millisecond" }, nota: { value: "a@b.com", type: "string" } },
+    } as never)!;
+    expect(out.attributes).toEqual({
+      duration: { value: 12, unit: "millisecond" },
+      nota: { value: REDACTED, type: "string" },
+    });
+  });
+
+  it("scrubSpan redige objetos nos atributos", () => {
+    const out = scrubSpan({
+      trace_id: "t",
+      span_id: "s",
+      name: "x",
+      start_timestamp: 0,
+      status: "ok",
+      is_segment: false,
+      attributes: { dados: { phone: "11999999999", ok: 1 } },
+    } as never);
+    expect(out.attributes.dados).toEqual({ phone: REDACTED, ok: 1 });
+  });
+
+  it("evento: erro de banco em português sem hint não vaza", () => {
+    const event = {
+      exception: { values: [{ type: "Error", value: "Chave (nome)=(Maria Silva) já existe." }] },
+    } as unknown as ErrorEvent;
+    const out = scrubEvent(event)!;
+    expect(out.exception?.values?.[0]?.value).toBe("Error: 23505");
+  });
+});
+
 describe("scrubBreadcrumb", () => {
   it("descarta ui.input e console", () => {
     expect(scrubBreadcrumb({ category: "ui.input", message: "x" })).toBeNull();

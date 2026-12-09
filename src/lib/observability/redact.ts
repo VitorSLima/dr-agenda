@@ -24,6 +24,7 @@ export const BLOCKED_KEY_EQUALS = [
   "ip", "rg", "cep", "zip", "cid", "pix", "key", "code", "body", "query",
   "content", "text", "notes", "notas", "user", "headers",
   "paciente", "cliente", "patient", "customer",
+  "pacientes", "clientes", "patients", "customers",
 ] as const;
 
 /**
@@ -44,7 +45,7 @@ const NUMERIC_PATTERNS: readonly RegExp[] = [
   /\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, // CNPJ
   /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, // CPF
   /\b(?:\d[ -]?){13,19}\b/g, // cartão
-  /(\+?55\s?)?\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}\b/g, // telefone BR (hífen ou espaço)
+  /(?<!\d)(?:\+?55[\s.-]?)?\(?\d{2}\)?[\s.-]?(?:9[\s.-]?)?\d{4}[\s.-]?\d{4}\b/g, // telefone BR (hífen, espaço ou ponto; 9 solto)
 ];
 
 export const VALUE_PATTERNS: readonly RegExp[] = [...TOKEN_PATTERNS, ...NUMERIC_PATTERNS];
@@ -55,7 +56,7 @@ const TRUNCATED = "[truncated]";
 
 export function isBlockedKey(key: string): boolean {
   const k = key
-    .normalize("NFD")
+    .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[_\-\s]/g, "");
@@ -63,12 +64,29 @@ export function isBlockedKey(key: string): boolean {
   return BLOCKED_KEY_CONTAINS.some((term) => k.includes(term));
 }
 
+const isSpace = (ch: string | undefined) => ch !== undefined && /\s/.test(ch);
+const isPhoneChar = (ch: string) => /[\s\d()+.\-]/.test(ch);
+
+/**
+ * Corta em MAX_SCRUB_LENGTH sem deixar token pela metade (e-mail, telefone): recua até o
+ * último espaço, descarta o resto sem espaço e os dígitos e separadores finais. Linear.
+ */
+function clip(input: string): string {
+  if (input.length <= MAX_SCRUB_LENGTH) return input;
+  let end = MAX_SCRUB_LENGTH;
+  if (!isSpace(input[end])) {
+    while (end > 0 && !isSpace(input[end - 1])) end--;
+  }
+  while (end > 0 && isPhoneChar(input[end - 1]!)) end--;
+  return input.slice(0, end) + TRUNCATED;
+}
+
 /**
  * Aplica os regex de valor numa string solta (cortada em MAX_SCRUB_LENGTH).
  * `numeric: false` pula CPF, CNPJ, cartão e telefone: para ids de request/trace.
  */
 export function scrubString(input: string, opts: { numeric?: boolean } = {}): string {
-  let out = input.length > MAX_SCRUB_LENGTH ? input.slice(0, MAX_SCRUB_LENGTH) + TRUNCATED : input;
+  let out = clip(input);
   for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
   if (opts.numeric !== false) {
     for (const re of NUMERIC_PATTERNS) out = out.replace(re, REDACTED);
@@ -76,14 +94,29 @@ export function scrubString(input: string, opts: { numeric?: boolean } = {}): st
   return out;
 }
 
+const PERCENT_RUN = /(?:%[0-9a-fA-F]{2})+/g;
+
+/** Decodifica só as sequências %XX válidas (um "%" solto não impede o resto). */
+function decodeLoose(input: string): string {
+  return input.replace(PERCENT_RUN, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
+/** Decodifica até estabilizar (máx. 3 passadas) e testa o segmento em cada forma. */
 function hasPii(segment: string): boolean {
-  let decoded = segment;
-  try {
-    decoded = decodeURIComponent(segment);
-  } catch {
-    // percent-encoding inválido: usa o segmento cru
+  let cur = segment;
+  for (let i = 0; i < 4; i++) {
+    if (scrubString(cur) !== cur) return true;
+    const next = decodeLoose(cur);
+    if (next === cur) return false;
+    cur = next;
   }
-  return scrubString(segment) !== segment || scrubString(decoded) !== decoded;
+  return false;
 }
 
 /** Remove query e fragmento; segmentos de path com PII viram `:redacted`. */
@@ -108,19 +141,23 @@ export function scrubUrl(input: string): string {
 
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 
-export function findDbCode(err: unknown, depth = 0): string | undefined {
-  if (!err || typeof err !== "object" || depth > 3) return undefined;
-  const { code, cause } = err as { code?: unknown; cause?: unknown };
-  if (typeof code === "string" && (SQLSTATE.test(code) || /^P\d{4}$/.test(code))) return code;
-  return findDbCode(cause, depth + 1);
-}
-
 const DB_MESSAGE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  // Postgres, inglês
   [/duplicate key value|violates unique constraint|\bKey \([^)]*\)=\(.*\) already exists/i, "23505"],
   [/violates foreign key constraint|\bKey \([^)]*\)=\(.*\) is not present/i, "23503"],
   [/violates not-null constraint/i, "23502"],
   [/violates check constraint/i, "23514"],
+  [/invalid input (syntax|value) for (type |enum )?\w+/i, "22P02"],
   [/\b(relation|column|table) "[^"]*" (of relation "[^"]*" )?(does not exist|already exists)/i, "42P01"],
+  // Postgres, português
+  [/\bChave \([^)]*\)=\(.*\) já existe|duplicar valor da chave|viola a restrição de unicidade/i, "23505"],
+  [/\bChave \([^)]*\)=\(.*\) não está presente|viola a restrição de chave estrangeira/i, "23503"],
+  [/valor nulo na coluna|viola a restrição de não-nulo/i, "23502"],
+  [/viola a restrição de verificação/i, "23514"],
+  [/sintaxe de entrada é inválida|valor de entrada é inválido/i, "22P02"],
+  [/\b(relação|coluna|tabela) "[^"]*" (da relação "[^"]*" )?(não existe|já existe)/i, "42P01"],
+  // genéricos
+  [/\b(?:Key|Chave) \([^)]*\)=\(/i, "error"],
   [/^Failed query:/, "query-failed"],
   [/^Invalid `prisma\./i, "error"],
 ];
@@ -132,6 +169,34 @@ export function inferDbCode(message: string): string | undefined {
   return undefined;
 }
 
+const hasStr = (o: object, k: string) => typeof (o as Record<string, unknown>)[k] === "string";
+
+/**
+ * Procura sinal de erro de banco na cadeia `cause` (até 4 níveis), nesta ordem:
+ * 1) `code` SQLSTATE ou Prisma (Pxxxx); 2) formato do pg (`severity` + `routine`),
+ * código "error"; 3) padrões do texto da mensagem (en e pt-BR).
+ */
+export function findDbCode(err: unknown): string | undefined {
+  const chain: object[] = [];
+  for (let cur: unknown = err, i = 0; cur && typeof cur === "object" && i < 4; i++) {
+    chain.push(cur);
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  for (const e of chain) {
+    const { code } = e as { code?: unknown };
+    if (typeof code === "string" && (SQLSTATE.test(code) || /^P\d{4}$/.test(code))) return code;
+  }
+  for (const e of chain) if (hasStr(e, "severity") && hasStr(e, "routine")) return "error";
+  for (const e of chain) {
+    const { message } = e as { message?: unknown };
+    if (typeof message === "string") {
+      const inferred = inferDbCode(message);
+      if (inferred) return inferred;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Mensagem segura de um erro. Erros de banco (Prisma, pg, drizzle "Failed query")
  * colocam valores no texto: viram só `<tipo>: <code>`, com ou sem `code` no objeto.
@@ -139,7 +204,7 @@ export function inferDbCode(message: string): string | undefined {
  */
 export function safeErrorMessage(err: unknown): string {
   if (!(err instanceof Error)) return scrubString(String(err));
-  const code = findDbCode(err) ?? inferDbCode(err.message);
+  const code = findDbCode(err);
   if (err.name.startsWith("Prisma") || code) {
     return `${err.name}: ${code ?? "error"}`;
   }

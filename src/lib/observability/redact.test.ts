@@ -8,6 +8,7 @@ import {
   safeErrorMessage,
   scrubString,
   scrubUrl,
+  serializeError,
 } from "@/lib/observability/redact";
 
 describe("isBlockedKey", () => {
@@ -214,5 +215,85 @@ describe("correções do ciclo 1 de QA", () => {
     const out = JSON.stringify(redact(node));
     expect(performance.now() - t).toBeLessThan(100);
     expect(out).toContain("[truncated]");
+  });
+});
+
+describe("correções do ciclo 2 de QA", () => {
+  it("corte por tamanho não deixa e-mail pela metade", () => {
+    const out = scrubString("x".repeat(8185) + "joao@exemplo.com");
+    expect(out).not.toContain("joao");
+    expect(out).toMatch(/\[truncated\]$/);
+    const spaced = scrubString("a ".repeat(4095) + "joao@exemplo.com depois");
+    expect(spaced).not.toContain("joao");
+  });
+
+  it("corte por tamanho não deixa pedaço de telefone nem de CPF no fim", () => {
+    const out = scrubString("a ".repeat(4090) + "ligar 11 98765");
+    expect(out).not.toMatch(/\d{2}\s98765|98765/);
+    expect(scrubString("b".repeat(10) + " 123.456")).toBe("b".repeat(10) + " 123.456");
+  });
+
+  it("texto que cabe no limite não é cortado", () => {
+    const text = "palavra ".repeat(1000);
+    expect(scrubString(text)).toBe(text);
+  });
+
+  it("path: decodifica repetidamente até estabilizar (até 3 passadas)", () => {
+    expect(scrubUrl("/p/joao%2540exemplo.com")).toBe("/p/:redacted");
+    expect(scrubUrl("/p/joao%252540exemplo.com")).toBe("/p/:redacted");
+  });
+
+  it("path: % solto ou sequência inválida não desliga a decodificação do resto", () => {
+    expect(scrubUrl("/p/joao%40exemplo.com%")).toBe("/p/:redacted");
+    expect(scrubUrl("/p/%zzjoao%40exemplo.com")).toBe("/p/:redacted");
+    expect(scrubUrl("/p/100%/ok")).toBe("/p/100%/ok");
+  });
+
+  it("telefone: 9 solto, ponto e separadores mistos", () => {
+    for (const phone of ["(11) 9 8765-4321", "11 9 8765 4321", "11.98765.4321", "+55 (11) 9.8765-4321", "11-98765-4321"]) {
+      expect(scrubString(`fone ${phone} fim`), phone).toBe(`fone ${REDACTED} fim`);
+    }
+  });
+
+  it("telefone: não pega datas, horas, versões nem valores", () => {
+    for (const text of ["2026-12-09", "12:30:45", "v1.22.333", "R$ 1234,56", "pedido 12345", "ts 2026-12-09T10:20:30.123Z"]) {
+      expect(scrubString(text), text).toBe(text);
+    }
+  });
+
+  it("erro de banco em português, sem code, vira tipo + código", () => {
+    expect(safeErrorMessage(new Error("Chave (nome)=(Maria Silva) já existe."))).toBe("Error: 23505");
+    expect(safeErrorMessage(new Error('sintaxe de entrada é inválida para o tipo integer: "Maria"'))).toBe("Error: 22P02");
+    expect(safeErrorMessage(new Error('a relação "pacientes" não existe'))).toBe("Error: 42P01");
+  });
+
+  it("invalid input syntax sem code não vaza o valor", () => {
+    const msg = safeErrorMessage(new Error('invalid input syntax for type integer: "Maria Silva"'));
+    expect(msg).toBe("Error: 22P02");
+  });
+
+  it("erro com formato do pg (severity + routine) é de banco mesmo sem code e com texto desconhecido", () => {
+    const e = Object.assign(new Error("texto qualquer com Maria Silva"), {
+      severity: "ERROR",
+      routine: "ExecConstraints",
+    });
+    expect(safeErrorMessage(e)).toBe("Error: error");
+    expect(JSON.stringify(serializeError(e))).not.toContain("Maria");
+  });
+
+  it("erro de banco no cause reduz o erro externo", () => {
+    const e = new Error("falhou", { cause: new Error("Key (email)=(a@b.com) already exists.") });
+    expect(safeErrorMessage(e)).toBe("Error: 23505");
+  });
+
+  it("erro comum que cita 'key' não é tratado como banco", () => {
+    expect(safeErrorMessage(new Error("API key inválida"))).toBe("API key inválida");
+  });
+
+  it("chaves: plural e largura cheia", () => {
+    for (const k of ["pacientes", "clientes", "patients", "customers", "ｅｍａｉｌ", "ｔｏｋｅｎ"]) {
+      expect(isBlockedKey(k), k).toBe(true);
+    }
+    expect(isBlockedKey("patientsCount")).toBe(false);
   });
 });
