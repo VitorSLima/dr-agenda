@@ -71,15 +71,15 @@ describe("logger", () => {
   it("troca chaves sensíveis por [redacted], aninhadas e sem diferenciar maiúsculas", () => {
     createLogger().info("x", {
       Email: "a@b.com",
-      patient: { Phone: "1", nested: [{ CPF: "123", ok: "sim" }] },
+      record: { Phone: "1", nested: [{ CPF: "123", ok: "sim" }] },
       headers: { Authorization: "Bearer abc", cookie: "s=1" },
       access_token: "t",
       cardNumber: "4111",
     });
     const [entry] = lines(log);
     expect(entry.Email).toBe(REDACTED);
-    expect(entry.patient.Phone).toBe(REDACTED);
-    expect(entry.patient.nested[0]).toEqual({ CPF: REDACTED, ok: "sim" });
+    expect(entry.record.Phone).toBe(REDACTED);
+    expect(entry.record.nested[0]).toEqual({ CPF: REDACTED, ok: "sim" });
     expect(entry.headers).toBe(REDACTED);
     expect(entry.access_token).toBe(REDACTED);
     expect(entry.cardNumber).toBe(REDACTED);
@@ -93,6 +93,26 @@ describe("logger", () => {
     expect(entry.msg).toBe(`ligar para ${REDACTED}`);
     expect(entry.note).toBe(`cpf ${REDACTED}`);
     expect(entry.requestId).toBe(requestId);
+  });
+
+  it("userId, requestId e traceId também passam pelos regex de valor", () => {
+    createLogger().info("x", {
+      userId: "joao@exemplo.com",
+      requestId: "req-maria@exemplo.com",
+      traceId: "Bearer abc.def",
+    });
+    const [entry] = lines(log);
+    expect(entry.userId).toBe(REDACTED);
+    expect(entry.requestId).toBe(REDACTED);
+    expect(entry.traceId).toBe(REDACTED);
+  });
+
+  it("x-vercel-id real (com timestamp de 13 dígitos) não é estragado", () => {
+    const requestId = "gru1::iad1::vtb7h-1733764000000-8f5d0a4e3b21";
+    createLogger().info("x", { requestId, traceId: "4bf92f3577b34da6a3ce929d0e0e4736" });
+    const [entry] = lines(log);
+    expect(entry.requestId).toBe(requestId);
+    expect(entry.traceId).toBe("4bf92f3577b34da6a3ce929d0e0e4736");
   });
 
   it("erro de banco no err vira tipo + code, sem valores nem na stack", () => {

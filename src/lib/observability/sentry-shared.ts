@@ -14,9 +14,11 @@ import type {
 
 import {
   findDbCode,
+  inferDbCode,
   isBlockedKey,
   redact,
   REDACTED,
+  SAFE_TECH_KEYS,
   scrubString,
   scrubUrl,
   scrubValues,
@@ -72,12 +74,11 @@ function dbMessages(original: unknown): { messages: string[]; code?: string } {
 function scrubExceptionValue(v: Obj, db: ReturnType<typeof dbMessages>): Obj {
   const type = typeof v.type === "string" ? v.type : "Error";
   const value = typeof v.value === "string" ? v.value : "";
+  const inferred = inferDbCode(value);
   const isDb =
-    type.startsWith("Prisma") ||
-    value.startsWith("Failed query") ||
-    db.messages.some((m) => value.includes(m));
+    type.startsWith("Prisma") || inferred !== undefined || db.messages.some((m) => value.includes(m));
   const out: Obj = { ...v, type: scrubString(type) };
-  out.value = isDb ? `${type}: ${db.code ?? "query-failed"}` : scrubString(value);
+  out.value = isDb ? `${type}: ${db.code ?? inferred ?? "error"}` : scrubString(value);
   if (isObj(v.mechanism)) out.mechanism = redact(v.mechanism);
   return out;
 }
@@ -106,7 +107,7 @@ function scrub(event: Obj, hint?: EventHint): Obj {
 
   if (isObj(e.request)) e.request = scrubRequest(e.request);
   if (isObj(e.extra)) e.extra = redact(e.extra);
-  if (isObj(e.tags)) e.tags = redact(e.tags);
+  if (isObj(e.tags)) e.tags = scrubTags(e.tags);
 
   if (isObj(e.contexts)) {
     const contexts: Obj = {};
@@ -144,6 +145,14 @@ function scrub(event: Obj, hint?: EventHint): Obj {
     });
   }
   return e;
+}
+
+function scrubTags(tags: Obj): Obj {
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(tags)) {
+    out[k] = SAFE_TECH_KEYS.has(k) ? scrubValues(v) : redact({ [k]: v })[k];
+  }
+  return out;
 }
 
 function scrubTrace(trace: unknown): unknown {
@@ -203,7 +212,7 @@ function scrubAttributes(attrs: Obj): Obj {
   const out: Obj = {};
   for (const [key, value] of Object.entries(attrs)) {
     if (/(^|[._])(query|fragment|query_string)$/.test(key) || /\.query\./.test(key)) continue;
-    if (!key.startsWith("sentry.") && isBlockedKey(key)) {
+    if (!key.startsWith("sentry.") && !SAFE_TECH_KEYS.has(key) && isBlockedKey(key)) {
       out[key] = REDACTED;
       continue;
     }
@@ -238,6 +247,9 @@ export function scrubLog(log: Log): Log | null {
 }
 
 // ---- opções --------------------------------------------------------------
+
+/** Só warn e error vão ao Sentry Logs (registro durável); info fica no console. */
+export const SENTRY_LOG_LEVELS = ["warn", "error"] as const;
 
 export const sentryDataCollection = {
   userInfo: false,
@@ -280,7 +292,7 @@ export function getSentryOptions(dsn: string | undefined, nodeEnv = process.env.
     dataCollection: sentryDataCollection,
     sendClientReports: true,
     attachStacktrace: true,
-    tracesSampleRate: nodeEnv === "production" ? 0.1 : 1.0,
+    tracesSampleRate: nodeEnv === "production" ? 0.05 : 1.0,
     replaysSessionSampleRate: 0,
     replaysOnErrorSampleRate: 0,
     tracePropagationTargets: [/^\//],

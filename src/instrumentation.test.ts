@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { init } = vi.hoisted(() => ({ init: vi.fn() }));
+const { init, consoleLoggingIntegration } = vi.hoisted(() => ({
+  init: vi.fn(),
+  consoleLoggingIntegration: vi.fn<(opts?: unknown) => { name: string }>(() => ({ name: "ConsoleLogs" })),
+}));
 vi.mock("@sentry/nextjs", () => ({
   init,
   captureRequestError: vi.fn(),
   captureRouterTransitionStart: vi.fn(),
-  consoleLoggingIntegration: vi.fn(() => ({ name: "ConsoleLogs" })),
+  consoleLoggingIntegration,
 }));
 
 const EU_DSN = "https://abc123@o123.ingest.de.sentry.io/456";
@@ -14,6 +17,7 @@ describe("init condicional do Sentry", () => {
   beforeEach(() => {
     vi.resetModules();
     init.mockClear();
+    consoleLoggingIntegration.mockClear();
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -42,6 +46,21 @@ describe("init condicional do Sentry", () => {
     vi.stubEnv("NEXT_PUBLIC_SENTRY_DSN", "");
     await import("@/instrumentation-client");
     expect(init).not.toHaveBeenCalled();
+  });
+
+  it("client e edge com DSN da UE também mandam só warn e error ao Sentry Logs", async () => {
+    vi.stubEnv("NEXT_PUBLIC_SENTRY_DSN", EU_DSN);
+    vi.stubEnv("SENTRY_DSN", EU_DSN);
+    await import("@/instrumentation-client");
+    await import("../sentry.edge.config");
+    expect(init).toHaveBeenCalledTimes(2);
+    expect(consoleLoggingIntegration).toHaveBeenCalledTimes(2);
+    for (const call of consoleLoggingIntegration.mock.calls) {
+      expect(call[0]).toEqual({ levels: ["warn", "error"] });
+    }
+    for (const call of init.mock.calls) {
+      expect(call[0].integrations).toEqual([{ name: "ConsoleLogs" }]);
+    }
   });
 
   it("register() importa a config do runtime certo", async () => {

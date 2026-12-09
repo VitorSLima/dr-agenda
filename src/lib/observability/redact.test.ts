@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  inferDbCode,
   isBlockedKey,
   redact,
   REDACTED,
@@ -127,5 +128,91 @@ describe("safeErrorMessage", () => {
   });
   it("valor não Error", () => {
     expect(safeErrorMessage("texto 123.456.789-09")).toBe(`texto ${REDACTED}`);
+  });
+});
+
+describe("correções do ciclo 1 de QA", () => {
+  it("chave com acento é bloqueada (NFD)", () => {
+    for (const k of ["endereço", "conteúdo", "observação", "prontuário", "cartão", "Convênio"]) {
+      expect(isBlockedKey(k), k).toBe(true);
+    }
+  });
+
+  it("lista B: paciente, cliente, patient e customer só por igualdade", () => {
+    for (const k of ["paciente", "Cliente", "patient", "customer"]) {
+      expect(isBlockedKey(k), k).toBe(true);
+    }
+    for (const k of ["patientId", "clienteId", "customerId", "pacienteId"]) {
+      expect(isBlockedKey(k), k).toBe(false);
+    }
+  });
+
+  it("lista A: clientIp, remoteIp e userIp", () => {
+    for (const k of ["clientIp", "remote_ip", "user-ip", "x-client-ip"]) {
+      expect(isBlockedKey(k), k).toBe(true);
+    }
+  });
+
+  it("telefone com espaço como separador", () => {
+    expect(scrubString("ligar (11) 98765 4321 já")).toBe(`ligar ${REDACTED} já`);
+    expect(scrubString("tel 11 98765 4321")).not.toContain("98765");
+  });
+
+  it("Bearer sem diferenciar maiúscula e minúscula", () => {
+    for (const v of ["bearer abc.def", "BEARER abc.def", "Bearer abc.def"]) {
+      expect(scrubString(`h: ${v} fim`)).not.toContain("abc.def");
+    }
+  });
+
+  it("string enorme é limitada e processada rápido (sem custo quadrático)", () => {
+    for (const big of ["x".repeat(200_000), "a.".repeat(100_000), "1 ".repeat(100_000)]) {
+      const t = performance.now();
+      const out = scrubString(big);
+      expect(performance.now() - t).toBeLessThan(200);
+      expect(out.length).toBeLessThan(20_000);
+    }
+  });
+
+  it("e-mail com parte local gigante não trava", () => {
+    const t = performance.now();
+    scrubString(`${"a".repeat(5_000)}@`);
+    expect(performance.now() - t).toBeLessThan(100);
+  });
+
+  it("path com PII em percent-encoding vira :redacted", () => {
+    expect(scrubUrl("/pacientes/joao%40exemplo.com/x")).toBe("/pacientes/:redacted/x");
+    expect(scrubUrl("https://a.com/p/123%2E456%2E789-09")).toBe("https://a.com/p/:redacted");
+  });
+
+  it("percent-encoding inválido não lança", () => {
+    expect(scrubUrl("/a/%E0%A4%A/b")).toBe("/a/%E0%A4%A/b");
+  });
+
+  it("inferDbCode reconhece mensagens de banco sem code", () => {
+    expect(inferDbCode("duplicate key value violates unique constraint")).toBe("23505");
+    expect(inferDbCode("violates foreign key constraint")).toBe("23503");
+    expect(inferDbCode("null value in column x violates not-null constraint")).toBe("23502");
+    expect(inferDbCode("Key (nome)=(Maria Silva) already exists.")).toBe("23505");
+    expect(inferDbCode("tudo certo")).toBeUndefined();
+  });
+
+  it("erro de banco sem code nem Prisma no nome vira tipo + código inferido", () => {
+    const e = new Error("Key (nome)=(Maria Silva) already exists.");
+    expect(safeErrorMessage(e)).toBe("Error: 23505");
+    const f = new Error('relation "pacientes" does not exist');
+    expect(safeErrorMessage(f)).not.toContain("pacientes");
+  });
+
+  it("redact tem orçamento de nós: referências compartilhadas não explodem", () => {
+    let node: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 8; i++) {
+      const next: Record<string, unknown> = {};
+      for (let j = 0; j < 6; j++) next[`k${j}`] = node;
+      node = next;
+    }
+    const t = performance.now();
+    const out = JSON.stringify(redact(node));
+    expect(performance.now() - t).toBeLessThan(100);
+    expect(out).toContain("[truncated]");
   });
 });

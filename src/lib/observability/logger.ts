@@ -34,8 +34,11 @@ export type Logger = {
 
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
-/** Ids que ficam fora dos regex de valor (UUID e x-vercel-id têm muitos dígitos). */
-const ID_FIELDS = ["requestId", "traceId", "userId"] as const;
+/**
+ * Ids passam pelos regex de valor. requestId e traceId (x-vercel-id tem timestamp de
+ * 13 dígitos) pulam só os padrões numéricos; userId passa por todos.
+ */
+const ID_FIELDS = { requestId: false, traceId: false, userId: true } as const;
 
 function minLevel(): LogLevel {
   return process.env.NODE_ENV === "production" ? "info" : "debug";
@@ -49,8 +52,10 @@ export function createLogger(base: LogFields = {}): Logger {
     try {
       const { err, ...rest } = { ...base, ...fields };
       const ids: Record<string, string> = {};
-      for (const key of ID_FIELDS) {
-        if (rest[key] !== undefined) ids[key] = String(rest[key]).slice(0, 128);
+      for (const [key, numeric] of Object.entries(ID_FIELDS)) {
+        if (rest[key] !== undefined) {
+          ids[key] = scrubString(String(rest[key]).slice(0, 128), { numeric });
+        }
         delete rest[key];
       }
       const entry: Record<string, unknown> = {

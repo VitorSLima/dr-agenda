@@ -105,6 +105,40 @@ describe("scrubEvent", () => {
   });
 });
 
+describe("correções do ciclo 1 de QA", () => {
+  it("erro de banco sem hint: valor vira tipo + código, sem o nome do paciente", () => {
+    const event = {
+      exception: {
+        values: [{ type: "error", value: "Key (nome)=(Maria Silva) already exists." }],
+      },
+    } as unknown as ErrorEvent;
+    const out = scrubEvent(event)!;
+    expect(out.exception?.values?.[0]?.value).toBe("error: 23505");
+    expect(JSON.stringify(out)).not.toContain("Maria");
+  });
+
+  it("tags técnicas (os.name) são preservadas e as demais seguem bloqueadas", () => {
+    const out = scrubEvent({
+      tags: { "os.name": "macOS", "browser.name": "Chrome", name: "Maria", email: "a@b.com" },
+    } as unknown as ErrorEvent)!;
+    expect(out.tags).toEqual({
+      "os.name": "macOS",
+      "browser.name": "Chrome",
+      name: REDACTED,
+      email: REDACTED,
+    });
+  });
+
+  it("atributos de log e span: os.name preservado, name e email redigidos", () => {
+    const out = scrubLog({
+      level: "info",
+      message: "x",
+      attributes: { "os.name": "macOS", name: "Maria", email: "a@b.com" },
+    } as never)!;
+    expect(out.attributes).toEqual({ "os.name": "macOS", name: REDACTED, email: REDACTED });
+  });
+});
+
 describe("scrubBreadcrumb", () => {
   it("descarta ui.input e console", () => {
     expect(scrubBreadcrumb({ category: "ui.input", message: "x" })).toBeNull();
@@ -211,8 +245,8 @@ describe("getSentryOptions", () => {
     expect(o).not.toHaveProperty("sendDefaultPii");
   });
 
-  it("tracesSampleRate: 0.1 em produção, 1.0 fora", () => {
-    expect(getSentryOptions(EU_DSN, "production")!.tracesSampleRate).toBe(0.1);
+  it("tracesSampleRate: 0.05 em produção, 1.0 fora", () => {
+    expect(getSentryOptions(EU_DSN, "production")!.tracesSampleRate).toBe(0.05);
     expect(getSentryOptions(EU_DSN, "development")!.tracesSampleRate).toBe(1);
   });
 });
