@@ -73,7 +73,7 @@ export function scrubUrl(input: string): string {
 
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 
-function findDbCode(err: unknown, depth = 0): string | undefined {
+export function findDbCode(err: unknown, depth = 0): string | undefined {
   if (!err || typeof err !== "object" || depth > 3) return undefined;
   const { code, cause } = err as { code?: unknown; cause?: unknown };
   if (typeof code === "string" && (SQLSTATE.test(code) || /^P\d{4}$/.test(code))) return code;
@@ -143,4 +143,14 @@ function walk(value: unknown, ancestors: object[], depth: number): unknown {
 /** Cópia profunda com valores de chaves bloqueadas trocados e regex aplicados nas strings. */
 export function redact<T>(value: T): T {
   return walk(value, [], 0) as T;
+}
+
+/** Como `redact`, mas só aplica os regex nas strings (mantém todas as chaves). */
+export function scrubValues<T>(value: T, depth = 0): T {
+  if (typeof value === "string") return scrubString(value) as T;
+  if (!value || typeof value !== "object" || depth >= MAX_DEPTH) return value;
+  if (Array.isArray(value)) return value.map((v) => scrubValues(v, depth + 1)) as T;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = scrubValues(v, depth + 1);
+  return out as T;
 }
