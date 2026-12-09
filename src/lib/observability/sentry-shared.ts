@@ -60,7 +60,7 @@ function dbMessages(original: unknown): { messages: string[]; code?: string } {
   const messages: string[] = [];
   let code: string | undefined;
   let cur: unknown = original;
-  for (let i = 0; i < 4 && cur instanceof Error; i++) {
+  for (let i = 0; i < 8 && cur instanceof Error; i++) {
     const c = findDbCode(cur);
     if (c) {
       code ??= c;
@@ -213,9 +213,10 @@ function scrubAttributeValue(value: unknown, key: string): unknown {
 
 function scrubAttributes(attrs: Obj): Obj {
   const out: Obj = {};
-  for (const [key, value] of Object.entries(attrs)) {
+  for (const [rawKey, value] of Object.entries(attrs)) {
+    const key = scrubString(rawKey);
     if (/(^|[._])(query|fragment|query_string)$/.test(key) || /\.query\./.test(key)) continue;
-    if (!key.startsWith("sentry.") && !SAFE_TECH_KEYS.has(key) && isBlockedKey(key)) {
+    if (!key.startsWith("sentry.") && !SAFE_TECH_KEYS.has(key) && isBlockedKey(rawKey)) {
       out[key] = REDACTED;
       continue;
     }

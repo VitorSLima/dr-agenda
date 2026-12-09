@@ -40,11 +40,25 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /[\w.+-]{1,64}@[\w-]{1,255}\.[\w.-]{1,255}/g, // e-mail
 ];
 
+/**
+ * Texto de erro de banco em qualquer string (não só em Error): o valor some, o resto fica.
+ * `Key (col)=(valor) already exists` vira `Key (col)=([redacted]) already exists`;
+ * Prisma e `Failed query` carregam o argumento e os parâmetros depois do cabeçalho.
+ */
+const DB_TEXT_SCRUBBERS: ReadonlyArray<[RegExp, string]> = [
+  [
+    /(\b(?:Key|Chave) \([^)\n]{0,128}\)=\()[^\n]{0,512}?(\)(?=\s+(?:already|is not|já|não)|[.\s]*$))/gim,
+    `$1${REDACTED}$2`,
+  ],
+  [/(Invalid `prisma\.[^`\n]{0,128}` invocation:)[\s\S]*/g, `$1 ${REDACTED}`],
+  [/(Failed query:)[\s\S]*/g, `$1 ${REDACTED}`],
+];
+
 /** Padrões numéricos: casam também em ids longos (timestamps), então ficam fora dos ids de request/trace. */
 const NUMERIC_PATTERNS: readonly RegExp[] = [
   /\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, // CNPJ
   /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, // CPF
-  /\b(?:\d[ -]?){13,19}\b/g, // cartão
+  /\b(?!1[5-9]\d{11}\b)(?:\d[ -]?){13,19}\b/g, // cartão (não casa timestamp em ms, 13 dígitos)
   /(?<!\d)(?:\+?55[\s.-]?)?\(?\d{2}\)?[\s.-]?(?:9[\s.-]?)?\d{4}[\s.-]?\d{4}\b/g, // telefone BR (hífen, espaço ou ponto; 9 solto)
 ];
 
@@ -87,6 +101,7 @@ function clip(input: string): string {
  */
 export function scrubString(input: string, opts: { numeric?: boolean } = {}): string {
   let out = clip(input);
+  for (const [re, to] of DB_TEXT_SCRUBBERS) out = out.replace(re, to);
   for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
   if (opts.numeric !== false) {
     for (const re of NUMERIC_PATTERNS) out = out.replace(re, REDACTED);
@@ -139,7 +154,10 @@ export function scrubUrl(input: string): string {
   return scrubPath(path);
 }
 
-const SQLSTATE = /^[0-9A-Z]{5}$/;
+/** SQLSTATE tem 5 caracteres e sempre ao menos um dígito (EPIPE, ECONN... não são banco). */
+const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/;
+/** Nome de classe de erro de banco (QueryFailedError, DatabaseError, SqlError...), sem lista de drivers. */
+const DB_ERROR_NAME = /(?:Query|Database|Sql|Db)\w*Error$/i;
 
 const DB_MESSAGE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   // Postgres, inglês
@@ -158,8 +176,8 @@ const DB_MESSAGE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\b(relação|coluna|tabela) "[^"]*" (da relação "[^"]*" )?(não existe|já existe)/i, "42P01"],
   // genéricos
   [/\b(?:Key|Chave) \([^)]*\)=\(/i, "error"],
-  [/^Failed query:/, "query-failed"],
-  [/^Invalid `prisma\./i, "error"],
+  [/^\s*Failed query:/, "query-failed"],
+  [/^\s*Invalid `prisma\./i, "error"],
 ];
 
 /** Código de banco inferido do texto da mensagem (erro sem `code`); undefined se não parece erro de banco. */
@@ -172,13 +190,13 @@ export function inferDbCode(message: string): string | undefined {
 const hasStr = (o: object, k: string) => typeof (o as Record<string, unknown>)[k] === "string";
 
 /**
- * Procura sinal de erro de banco na cadeia `cause` (até 4 níveis), nesta ordem:
- * 1) `code` SQLSTATE ou Prisma (Pxxxx); 2) formato do pg (`severity` + `routine`),
- * código "error"; 3) padrões do texto da mensagem (en e pt-BR).
+ * Procura sinal de erro de banco na cadeia `cause` (até 8 níveis), nesta ordem:
+ * 1) `code` SQLSTATE ou Prisma (Pxxxx); 2) formato do pg (`severity` + `routine`) ou nome de classe
+ * terminado em QueryError/DatabaseError/SqlError/DbError, código "error"; 3) padrões do texto da mensagem (en e pt-BR).
  */
 export function findDbCode(err: unknown): string | undefined {
   const chain: object[] = [];
-  for (let cur: unknown = err, i = 0; cur && typeof cur === "object" && i < 4; i++) {
+  for (let cur: unknown = err, i = 0; cur && typeof cur === "object" && i < 8; i++) {
     chain.push(cur);
     cur = (cur as { cause?: unknown }).cause;
   }
@@ -186,7 +204,11 @@ export function findDbCode(err: unknown): string | undefined {
     const { code } = e as { code?: unknown };
     if (typeof code === "string" && (SQLSTATE.test(code) || /^P\d{4}$/.test(code))) return code;
   }
-  for (const e of chain) if (hasStr(e, "severity") && hasStr(e, "routine")) return "error";
+  for (const e of chain) {
+    if (hasStr(e, "severity") && hasStr(e, "routine")) return "error";
+    const { name } = e as { name?: unknown };
+    if (typeof name === "string" && DB_ERROR_NAME.test(name)) return "error";
+  }
   for (const e of chain) {
     const { message } = e as { message?: unknown };
     if (typeof message === "string") {
@@ -249,13 +271,14 @@ function walk(value: unknown, ancestors: object[], depth: number, budget: Budget
   const next = [...ancestors, obj];
   if (Array.isArray(obj)) return obj.map((v) => walk(v, next, depth + 1, budget));
   const out: Record<string, unknown> = {};
-  for (const key of Object.keys(obj)) {
-    if (isBlockedKey(key)) {
+  for (const rawKey of Object.keys(obj)) {
+    const key = scrubString(rawKey); // PII usada como chave ({ "a@b.com": 1 })
+    if (isBlockedKey(rawKey)) {
       out[key] = REDACTED;
       continue;
     }
     try {
-      out[key] = walk((obj as Record<string, unknown>)[key], next, depth + 1, budget);
+      out[key] = walk((obj as Record<string, unknown>)[rawKey], next, depth + 1, budget);
     } catch {
       out[key] = "[unserializable]";
     }
@@ -274,7 +297,7 @@ function walkValues(value: unknown, depth: number, budget: Budget): unknown {
   if (++budget.nodes > MAX_NODES) return TRUNCATED;
   if (Array.isArray(value)) return value.map((v) => walkValues(v, depth + 1, budget));
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) out[k] = walkValues(v, depth + 1, budget);
+  for (const [k, v] of Object.entries(value)) out[scrubString(k)] = walkValues(v, depth + 1, budget);
   return out;
 }
 

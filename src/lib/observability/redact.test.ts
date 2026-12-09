@@ -297,3 +297,41 @@ describe("correções do ciclo 2 de QA", () => {
     expect(isBlockedKey("patientsCount")).toBe(false);
   });
 });
+
+describe("ciclo 3: erro de banco em qualquer texto, chaves e nomes de classe", () => {
+  it("scrubString mantém a coluna e troca o valor de Key/Chave", () => {
+    expect(scrubString("Key (email)=(a b@c.d) already exists.")).toBe(
+      `Key (email)=(${REDACTED}) already exists.`,
+    );
+    expect(scrubString("Chave (nome)=(Maria Silva) já existe.")).toBe(
+      `Chave (nome)=(${REDACTED}) já existe.`,
+    );
+  });
+
+  it("scrubString corta o argumento do Prisma e os parâmetros do drizzle", () => {
+    const prisma = scrubString('x\nInvalid `prisma.paciente.create()` invocation:\n{ nome: "Maria" }');
+    expect(prisma).not.toContain("Maria");
+    const drizzle = scrubString('Failed query: insert into "p" values ($1)\nparams: Maria');
+    expect(drizzle).not.toContain("Maria");
+  });
+
+  it("redact aplica os regex às chaves", () => {
+    expect(JSON.stringify(redact({ "a@b.com": 1 }))).not.toContain("a@b.com");
+  });
+
+  it("nome de classe de banco e causa funda viram só o tipo", () => {
+    class QueryFailedError extends Error {
+      name = "QueryFailedError";
+    }
+    expect(safeErrorMessage(new QueryFailedError("Maria"))).toBe("QueryFailedError: error");
+    let e: Error = Object.assign(new Error("x"), { code: "23505" });
+    for (let i = 0; i < 6; i++) e = Object.assign(new Error("camada"), { cause: e });
+    expect(safeErrorMessage(e)).toBe("Error: 23505");
+  });
+
+  it("code de rede com 5 letras não é SQLSTATE e timestamp em ms não é cartão", () => {
+    expect(safeErrorMessage(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))).toBe("write EPIPE");
+    expect(scrubString("ts 1733789012345")).toBe("ts 1733789012345");
+    expect(scrubString("cartão 4111 1111 1111 1111")).toContain(REDACTED);
+  });
+});
