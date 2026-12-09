@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createLogger, redact,REDACTED } from "@/lib/logger";
+import { createLogger, redact,REDACTED } from "@/lib/observability/logger";
 
 type Spy = { mock: { calls: unknown[][] } };
 
@@ -80,9 +80,28 @@ describe("logger", () => {
     expect(entry.Email).toBe(REDACTED);
     expect(entry.patient.Phone).toBe(REDACTED);
     expect(entry.patient.nested[0]).toEqual({ CPF: REDACTED, ok: "sim" });
-    expect(entry.headers).toEqual({ Authorization: REDACTED, cookie: REDACTED });
+    expect(entry.headers).toBe(REDACTED);
     expect(entry.access_token).toBe(REDACTED);
     expect(entry.cardNumber).toBe(REDACTED);
+    expect(JSON.stringify(entry)).not.toContain("a@b.com");
+  });
+
+  it("aplica regex de PII em msg e em strings, mas preserva ids", () => {
+    const requestId = "gru1::iad1::12345678901-98765432101";
+    createLogger().info("ligar para (11) 98765-4321", { requestId, note: "cpf 123.456.789-09" });
+    const [entry] = lines(log);
+    expect(entry.msg).toBe(`ligar para ${REDACTED}`);
+    expect(entry.note).toBe(`cpf ${REDACTED}`);
+    expect(entry.requestId).toBe(requestId);
+  });
+
+  it("erro de banco no err vira tipo + code, sem valores nem na stack", () => {
+    const err = Object.assign(new Error("Key (email)=(a@b.com) already exists"), {
+      code: "23505",
+    });
+    createLogger().error("db", { err });
+    const [entry] = lines(error);
+    expect(entry.err.message).toBe("Error: 23505");
     expect(JSON.stringify(entry)).not.toContain("a@b.com");
   });
 

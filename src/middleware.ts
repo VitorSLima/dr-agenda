@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { getRequestId, REQUEST_ID_HEADER } from "@/lib/request-id";
+import { getRequestId, REQUEST_ID_HEADER } from "@/lib/observability/request-id";
 
 // Não importar db/auth aqui: o middleware roda no Edge.
 export function middleware(request: NextRequest) {

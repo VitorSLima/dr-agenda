@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { getRequestId, REQUEST_ID_HEADER } from "@/lib/request-id";
+import { getRequestId, REQUEST_ID_HEADER } from "@/lib/observability/request-id";
 
 describe("getRequestId", () => {
   it("usa x-vercel-id quando existe", () => {
