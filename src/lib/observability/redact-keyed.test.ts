@@ -45,11 +45,25 @@ describe("senha/token: valor com mais de uma palavra, sem aspas", () => {
   });
 
   it.each([
-    ["&", "token=abc def&page=2", `token=${REDACTED}&page=2`],
-    [",", "token=abc def, host=db", `token=${REDACTED}, host=db`],
-    [";", "senha=abc def; path=/", `senha=${REDACTED}; path=/`],
-  ])("separador %s encerra o valor", (_s, input, expected) => {
-    expect(scrubString(input)).toBe(expected);
+    ["&", "token=abc def&page=2"],
+    [",", "token=abc def, host=db"],
+    [";", "senha=abc def; path=/"],
+    ["& colado", "senha=ab&RESTOSEGREDO"],
+    [", colado", "senha=abcSEGREDO,RESTOSEGREDO"],
+    ["; colado", "password=ab;RESTOSEGREDO"],
+  ])("separador %s não encerra o valor sem aspas: vai até o fim da linha", (_s, input) => {
+    const key = input.slice(0, input.indexOf("=") + 1);
+    expect(scrubString(input)).toBe(`${key}${REDACTED}`);
+  });
+
+  it("a linha seguinte não é tocada", () => {
+    expect(scrubString("senha=ab&cd\nhost=db")).toBe(`senha=${REDACTED}\nhost=db`);
+    expect(scrubString("senha=ab,cd\r\nhost=db")).toBe(`senha=${REDACTED}\r\nhost=db`);
+  });
+
+  it("\\r solto não encerra o valor (o resto da linha também é valor)", () => {
+    const out = scrubString("senha=abc\rdef ghi");
+    expect(out).toBe(`senha=${REDACTED}`);
   });
 
   it("aspa aberta e nunca fechada: cai na regra sem aspas (não vaza)", () => {
@@ -110,18 +124,50 @@ describe("cookie e session=", () => {
     expect(out.startsWith("req ")).toBe(true);
   });
 
-  it("session= e sessionid= soltos (ex.: url, log)", () => {
-    expect(scrubString("GET /a?session=abc123&x=1")).toBe(`GET /a?session=${REDACTED}&x=1`);
+  it("session, sessionId e session_id aceitam = e :, com ou sem aspas na chave", () => {
+    expect(scrubString("GET /a?session=abc123&x=1")).toBe(`GET /a?session=${REDACTED}`);
     expect(scrubString("sessionid=abc123 ok")).toBe(`sessionid=${REDACTED}`);
-    expect(scrubString("session_id=abc123")).toBe(`session_id=${REDACTED}`);
+    expect(scrubString("session_id: abc123")).toBe(`session_id: ${REDACTED}`);
+    expect(scrubString("sessionId = abc123")).toBe(`sessionId = ${REDACTED}`);
+    expect(scrubString("session: abc123")).toBe(`session: ${REDACTED}`);
   });
 
-  it("'session' sem '=' colado é prosa e não muda", () => {
-    for (const s of ["session expired", "session: 5 itens", "a session ended"]) expect(scrubString(s)).toBe(s);
+  it("sessionId e session em JSON (com dois-pontos), simples e escapado", () => {
+    expect(scrubString('{"sessionId":"SESSAOSEGREDO"}')).toBe(`{"sessionId":"${REDACTED}"}`);
+    expect(scrubString("{'session_id': 'SESSAOSEGREDO'}")).toBe(`{'session_id': '${REDACTED}'}`);
+    const twice = JSON.stringify({ raw: JSON.stringify({ sessionId: "SESSAO SEGREDO" }) });
+    expect(scrubString(twice)).not.toMatch(/SESSAO|SEGREDO/);
+  });
+
+  it("'session' sem separador colado é prosa e não muda", () => {
+    for (const s of ["session expired", "a session ended", "sessions: 5"]) expect(scrubString(s)).toBe(s);
   });
 
   it("em JSON de cookie", () => {
     expect(scrubString('{"cookie":"session=abc123; theme=dark"}')).toBe(`{"cookie":"${REDACTED}"}`);
+  });
+});
+
+describe("aspa escapada dentro de JSON serializado várias vezes", () => {
+  it("2 e 3 níveis: a aspa do valor não encerra o valor antes da hora", () => {
+    for (const levels of [1, 2, 3, 4]) {
+      let text = JSON.stringify({ senha: 'ab"cd ef\\gh' });
+      for (let i = 1; i < levels; i++) text = JSON.stringify({ raw: text });
+      const out = scrubString(text);
+      for (const part of ["ab", "cd", "ef", "gh"]) expect(out).not.toContain(part);
+    }
+  });
+
+  it("o texto depois do valor sobrevive", () => {
+    const text = JSON.stringify({ raw: JSON.stringify({ senha: 'ab"cd', depois: "ok" }) });
+    const out = scrubString(text);
+    expect(out).not.toMatch(/ab|cd/);
+    expect(out).toContain("depois");
+    expect(out).toContain("ok");
+  });
+
+  it("barras em par antes da aspa comum fecham o valor", () => {
+    expect(scrubString('{"senha":"ab\\\\","x":"keep"}')).toBe(`{"senha":"${REDACTED}","x":"keep"}`);
   });
 });
 
@@ -144,6 +190,8 @@ describe("idempotência e custo", () => {
     ["senha= repetido", "senha=a ".repeat(131_072)],
     ["cookie: repetido", "cookie: a=1; ".repeat(80_000)],
     ["session= repetido", "session=a ".repeat(105_000)],
+    ["barras e aspas", '{\\"senha\\":\\\\\\"'.repeat(60_000)],
+    ["\\r sem \\n", "senha=a\r".repeat(131_072)],
     ["aspas simples sem fechar", "token='a ".repeat(120_000)],
   ])("1 MB: %s < 50 ms", (_n, input) => {
     scrubString(input.slice(0, 20_000));

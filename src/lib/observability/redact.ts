@@ -45,20 +45,29 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
 /**
  * "senha=abc", "token: xyz", "Authorization: Basic ...", "cookie: session=..." em texto livre:
  * mantém o nome e o separador, troca só o valor. Sem \b à esquerda (pega access_token=, authToken=).
- * O nome precisa vir colado em [=:] (aspas opcionais, também escapadas: JSON dentro de string), então
- * "token expirado", "token_type=" e "Tokens: 3" ficam. `session=`/`sessionid=` só com "=" colado.
+ * Todos os nomes aceitam "=" e ":", com ou sem aspas na chave (também escapadas: JSON dentro de string).
+ * O nome precisa vir colado no separador, então "token expirado", "token_type=" e "Tokens: 3" ficam.
  * Valor:
- *  - com aspas (" ' ou \" escapada): até a aspa de fechamento, qualquer que seja o tamanho/espaços;
- *  - sem aspas: até o fim da linha ou o separador & , ; (senha com espaço: "correct horse battery");
- *  - authorization/cookie: sem aspas, até o fim da linha (o valor leva ; e , dentro).
- * Aspa aberta e nunca fechada cai na regra sem aspas. Linear: o texto já vem cortado em MAX_SCRUB_LENGTH.
- * Idempotente: o valor trocado ("[redacted]") é trocado de novo por ele mesmo.
+ *  - com aspas (" ' ou \" escapada, em qualquer nível de escape): até a aspa de fechamento do mesmo
+ *    nível, qualquer que seja o tamanho, espaços ou separadores dentro;
+ *  - sem aspas: SEMPRE até o fim da linha ("\n"; "\r" solto não encerra: o resto da linha é valor), sem
+ *    parar em espaço, & , ; (senha pode ter qualquer um deles). Aspa aberta sem fechamento cai aqui.
+ * Linear: o texto já vem cortado em MAX_SCRUB_LENGTH. Idempotente: "[redacted]" vira "[redacted]".
  */
 const KEYED_SECRET =
-  /(?:(senha|password|passwd|pwd|token|secret|api[_-]?key)|(authorization|cookies?))(?:\\*["'])?[ \t]*[=:][ \t]*|session(?:[_-]?id)?=/gi;
+  /(?:senha|password|passwd|pwd|token|secret|api[_-]?key|authorization|cookies?|session(?:[_-]?id)?)(?:\\*["'])?[ \t]*[=:][ \t]*/gi;
 const OPEN_QUOTE = /\\*["']/y;
-const UNTIL_SEPARATOR = /[^\r\n&,;]*/y;
-const UNTIL_EOL = /[^\r\n]*/y;
+const UNTIL_EOL = /[^\n]*/y;
+
+/** Fim do valor entre aspas: a aspa `quote` precedida por `n` barras (n=0: aspa comum, barras em par). */
+function closingQuote(input: string, quote: string, from: number, n: number): number {
+  for (let j = input.indexOf(quote, from); j !== -1; j = input.indexOf(quote, j + 1)) {
+    let run = 0;
+    while (run < j - from && input[j - 1 - run] === "\\") run++;
+    if (n === 0 ? run % 2 === 0 : run === n) return j - n;
+  }
+  return -1;
+}
 
 function scrubKeyed(input: string): string {
   let out = "";
@@ -72,21 +81,14 @@ function scrubKeyed(input: string): string {
     const open = OPEN_QUOTE.exec(input);
     if (open) {
       const quote = open[0].slice(-1);
-      const escaped = open[0].length > 1;
       from = valueStart + open[0].length;
-      for (let j = input.indexOf(quote, from); j !== -1; j = input.indexOf(quote, j + 1)) {
-        // aspa aberta comum: pula \" dentro do valor; aberta escapada (\"): fecha na primeira
-        if (!escaped && input[j - 1] === "\\") continue;
-        to = j;
-        while (to > from && input[to - 1] === "\\") to--; // a barra do \" de fechamento fica
-        break;
-      }
+      to = closingQuote(input, quote, from, open[0].length - 1);
       if (to === -1) from = valueStart; // sem fechamento: regra sem aspas, incluindo a aspa
     }
     if (to === -1) {
-      const rest = m[2] ? UNTIL_EOL : UNTIL_SEPARATOR;
-      rest.lastIndex = from;
-      to = from + (rest.exec(input)?.[0].length ?? 0);
+      UNTIL_EOL.lastIndex = from;
+      to = from + (UNTIL_EOL.exec(input)?.[0].length ?? 0);
+      if (input[to - 1] === "\r" && input[to] === "\n") to--; // CRLF: o \r do fim de linha não é valor
     }
     if (to > from) {
       out += input.slice(last, from) + REDACTED;
