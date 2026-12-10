@@ -61,10 +61,13 @@ describe("frames: só query e fragmento saem; o caminho fica", () => {
     ]);
   });
 
-  it("hash de chunk com 13+ dígitos fica inteiro; CPF e telefone no caminho continuam :redacted", () => {
+  it("hash com exatamente 13 dígitos fica inteiro; 14+ (cartão, CNPJ), CPF e telefone continuam :redacted", () => {
     const frames = framesOf([
       { filename: "/_next/static/chunks/a-1234567890123.js" },
       { filename: "/_next/static/chunks/app-12345678901234567.js" },
+      { filename: "/app/4111111111111111/x.js" },
+      { filename: "/app/inline-4111111111111111.js" },
+      { filename: "/app/12345678000195/x.js" },
       { filename: "/_next/static/chunks/chunk-1700000000000.js?v=1#x" },
       { filename: "/app/12345678909/x.js" },
       { filename: "/app/123.456.789-09/x.js" },
@@ -73,7 +76,10 @@ describe("frames: só query e fragmento saem; o caminho fica", () => {
     ]);
     expect(frames.map((f) => f.filename)).toEqual([
       "/_next/static/chunks/a-1234567890123.js",
-      "/_next/static/chunks/app-12345678901234567.js",
+      "/_next/static/chunks/:redacted",
+      "/app/:redacted/x.js",
+      "/app/:redacted",
+      "/app/:redacted/x.js",
       "/_next/static/chunks/chunk-1700000000000.js",
       "/app/:redacted/x.js",
       "/app/:redacted/x.js",

@@ -176,8 +176,8 @@ const PACKAGE_VERSION = /@\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
  * `packages`: caminho de módulo (frames da stack): `nome@versão` não é e-mail. `@escopo` e
  * `node_modules_@escopo_` já não casam; e-mail de verdade (local@domínio.tld) continua casando.
  */
-/** Hash de chunk colado ao nome (`a-1234567890123.js`): 13+ dígitos seguidos, só no modo frames. */
-const CHUNK_DIGITS = /\d{13,}/g;
+/** Hash/epoch em ms colado ao nome (`a-1234567890123.js`): exatamente 13 dígitos, só no modo frames. 14+ (cartão, CNPJ) seguem redigidos. */
+const CHUNK_DIGITS = /(?<!\d)\d{13}(?!\d)/g;
 function hasPii(segment: string, packages = false): boolean {
   let cur = segment;
   for (let i = 0; i < 4; i++) {
