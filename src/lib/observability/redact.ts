@@ -43,12 +43,59 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
- * "senha=abc", "token: xyz" em texto livre: mantém o nome e o separador, troca só o valor.
- * Sem \b à esquerda para pegar access_token=, authToken= e afins; o nome precisa ser seguido
- * direto de [=:] (aspas opcionais, JSON em texto), então "token expirado" e "token_type=" ficam.
+ * "senha=abc", "token: xyz", "Authorization: Basic ...", "cookie: session=..." em texto livre:
+ * mantém o nome e o separador, troca só o valor. Sem \b à esquerda (pega access_token=, authToken=).
+ * O nome precisa vir colado em [=:] (aspas opcionais, também escapadas: JSON dentro de string), então
+ * "token expirado", "token_type=" e "Tokens: 3" ficam. `session=`/`sessionid=` só com "=" colado.
+ * Valor:
+ *  - com aspas (" ' ou \" escapada): até a aspa de fechamento, qualquer que seja o tamanho/espaços;
+ *  - sem aspas: até o fim da linha ou o separador & , ; (senha com espaço: "correct horse battery");
+ *  - authorization/cookie: sem aspas, até o fim da linha (o valor leva ; e , dentro).
+ * Aspa aberta e nunca fechada cai na regra sem aspas. Linear: o texto já vem cortado em MAX_SCRUB_LENGTH.
  * Idempotente: o valor trocado ("[redacted]") é trocado de novo por ele mesmo.
  */
-const KEYED_SECRET = /((?:senha|password|passwd|pwd|token|secret|api[_-]?key)["']?\s*[=:]\s*)\S+/gi;
+const KEYED_SECRET =
+  /(?:(senha|password|passwd|pwd|token|secret|api[_-]?key)|(authorization|cookies?))(?:\\*["'])?[ \t]*[=:][ \t]*|session(?:[_-]?id)?=/gi;
+const OPEN_QUOTE = /\\*["']/y;
+const UNTIL_SEPARATOR = /[^\r\n&,;]*/y;
+const UNTIL_EOL = /[^\r\n]*/y;
+
+function scrubKeyed(input: string): string {
+  let out = "";
+  let last = 0;
+  KEYED_SECRET.lastIndex = 0;
+  for (let m = KEYED_SECRET.exec(input); m; m = KEYED_SECRET.exec(input)) {
+    const valueStart = KEYED_SECRET.lastIndex;
+    let from = valueStart;
+    let to = -1;
+    OPEN_QUOTE.lastIndex = valueStart;
+    const open = OPEN_QUOTE.exec(input);
+    if (open) {
+      const quote = open[0].slice(-1);
+      const escaped = open[0].length > 1;
+      from = valueStart + open[0].length;
+      for (let j = input.indexOf(quote, from); j !== -1; j = input.indexOf(quote, j + 1)) {
+        // aspa aberta comum: pula \" dentro do valor; aberta escapada (\"): fecha na primeira
+        if (!escaped && input[j - 1] === "\\") continue;
+        to = j;
+        while (to > from && input[to - 1] === "\\") to--; // a barra do \" de fechamento fica
+        break;
+      }
+      if (to === -1) from = valueStart; // sem fechamento: regra sem aspas, incluindo a aspa
+    }
+    if (to === -1) {
+      const rest = m[2] ? UNTIL_EOL : UNTIL_SEPARATOR;
+      rest.lastIndex = from;
+      to = from + (rest.exec(input)?.[0].length ?? 0);
+    }
+    if (to > from) {
+      out += input.slice(last, from) + REDACTED;
+      last = to;
+    }
+    KEYED_SECRET.lastIndex = Math.max(to, valueStart);
+  }
+  return out + input.slice(last);
+}
 
 /** Padrões numéricos: casam também em ids longos (timestamps), então ficam fora dos ids de request/trace. */
 const NUMERIC_PATTERNS: readonly RegExp[] = [
@@ -99,7 +146,7 @@ export function scrubString(input: string, opts: { numeric?: boolean } = {}): st
   let out = clip(input).normalize("NFC");
   out = eraseDbText(out);
   for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
-  out = out.replace(KEYED_SECRET, `$1${REDACTED}`);
+  out = scrubKeyed(out);
   if (opts.numeric !== false) {
     for (const re of NUMERIC_PATTERNS) out = out.replace(re, REDACTED);
   }

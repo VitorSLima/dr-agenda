@@ -79,12 +79,11 @@ describe("3. senha=, token= e similares em texto livre", () => {
     expect(out).not.toContain(value);
     expect(out).toContain(REDACTED);
     expect(out.startsWith("erro no login ")).toBe(true);
-    expect(out.endsWith(" fim")).toBe(true);
   });
 
   it("formato exato: nome e separador ficam, só o valor vira [redacted]", () => {
     expect(scrubString("senha=abc123")).toBe(`senha=${REDACTED}`);
-    expect(scrubString("password: hunter2 e mais")).toBe(`password: ${REDACTED} e mais`);
+    expect(scrubString("password: hunter2 e mais")).toBe(`password: ${REDACTED}`); // sem aspas: até o fim da linha
   });
 
   it("JSON serializado em texto (aspas na chave e no valor)", () => {
