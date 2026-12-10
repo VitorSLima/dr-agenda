@@ -162,7 +162,7 @@ export function scrubUrl(input: string): string {
 /** SQLSTATE tem 5 caracteres e sempre ao menos um dígito (EPIPE, ECONN... não são banco). */
 const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/;
 /** Nome de classe de erro de banco (QueryFailedError, DatabaseError, SqlError...), sem lista de drivers. */
-const DB_ERROR_NAME = /(?:Query|Database|Sql|Db)\w*Error$/i;
+const DB_ERROR_NAME = /(?:Query|Database|Sql|Db)\w*Error$|^Postgres\w*Error$/i;
 
 const DB_MESSAGE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   // Postgres, inglês
@@ -195,13 +195,13 @@ export function inferDbCode(message: string): string | undefined {
 const hasStr = (o: object, k: string) => typeof (o as Record<string, unknown>)[k] === "string";
 
 /**
- * Procura sinal de erro de banco na cadeia `cause` (até 8 níveis), nesta ordem:
+ * Procura sinal de erro de banco na cadeia `cause` (até 10 níveis), nesta ordem:
  * 1) `code` SQLSTATE ou Prisma (Pxxxx); 2) formato do pg (`severity` + `routine`) ou nome de classe
  * terminado em QueryError/DatabaseError/SqlError/DbError, código "error"; 3) padrões do texto da mensagem (en e pt-BR).
  */
 export function findDbCode(err: unknown): string | undefined {
   const chain: object[] = [];
-  for (let cur: unknown = err, i = 0; cur && typeof cur === "object" && i < 8; i++) {
+  for (let cur: unknown = err, i = 0; cur && typeof cur === "object" && i < 10; i++) {
     chain.push(cur);
     cur = (cur as { cause?: unknown }).cause;
   }

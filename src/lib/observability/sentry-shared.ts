@@ -60,7 +60,7 @@ function dbMessages(original: unknown): { messages: string[]; code?: string } {
   const messages: string[] = [];
   let code: string | undefined;
   let cur: unknown = original;
-  for (let i = 0; i < 8 && cur instanceof Error; i++) {
+  for (let i = 0; i < 10 && cur instanceof Error; i++) {
     const c = findDbCode(cur);
     if (c) {
       code ??= c;
