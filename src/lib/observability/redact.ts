@@ -47,8 +47,13 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
  */
 const DB_TEXT_SCRUBBERS: ReadonlyArray<[RegExp, string]> = [
   [
-    /(\b(?:Key|Chave) \([^)\n]{0,128}\)=\()[^\n]{0,512}?(\)(?=\s+(?:already|is not|já|não)|[.\s]*$))/gim,
+    /(\b(?:Key|Chave) \([^)\n]{0,128}\)=\()[\s\S]{0,4096}?(\)(?=\s+(?:already|is not|já|não)|[.\s]*$))/gim,
     `$1${REDACTED}$2`,
+  ],
+  [
+    // "invalid input syntax for type integer: "valor"" (en) e "sintaxe de entrada é inválida para tipo ...: "valor"" (pt-BR)
+    /((?:invalid input (?:syntax|value)|(?:sintaxe|valor) de entrada é inválid[ao]) (?:for|para) [^:\n]{0,64}:)\s*(?:\\?"[^"\n]{0,512}"|[^\n]{0,512})/gi,
+    `$1 ${REDACTED}`,
   ],
   [/(Invalid `prisma\.[^`\n]{0,128}` invocation:)[\s\S]*/g, `$1 ${REDACTED}`],
   [/(Failed query:)[\s\S]*/g, `$1 ${REDACTED}`],
@@ -58,7 +63,7 @@ const DB_TEXT_SCRUBBERS: ReadonlyArray<[RegExp, string]> = [
 const NUMERIC_PATTERNS: readonly RegExp[] = [
   /\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, // CNPJ
   /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, // CPF
-  /\b(?!1[5-9]\d{11}\b)(?:\d[ -]?){13,19}\b/g, // cartão (não casa timestamp em ms, 13 dígitos)
+  /\b(?!1[5-9]\d{11}(?![ -]?\d)\b)(?:\d[ -]?){13,19}\b/g, // cartão (exceção: timestamp em ms = exatamente 13 dígitos, nada de dígito depois)
   /(?<!\d)(?:\+?55[\s.-]?)?\(?\d{2}\)?[\s.-]?(?:9[\s.-]?)?\d{4}[\s.-]?\d{4}\b/g, // telefone BR (hífen, espaço ou ponto; 9 solto)
 ];
 

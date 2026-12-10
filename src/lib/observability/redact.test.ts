@@ -335,3 +335,26 @@ describe("ciclo 3: erro de banco em qualquer texto, chaves e nomes de classe", (
     expect(scrubString("cartão 4111 1111 1111 1111")).toContain(REDACTED);
   });
 });
+
+describe("ciclo 4: cartão com sobra, Key multilinha, invalid input syntax", () => {
+  it("timestamp em ms só escapa com exatamente 13 dígitos e nada depois", () => {
+    expect(scrubString("ts 1733789012345")).toBe("ts 1733789012345");
+    expect(scrubString("cartão 1512345678901 234")).not.toContain("1512345678901");
+    expect(scrubString("cartão 1912345678901-2345")).not.toContain("1912345678901");
+  });
+
+  it("valor de Key com quebra de linha e mais de 512 caracteres sai redigido", () => {
+    expect(scrubString("Key (obs)=(Rua A\nJoao) already exists.")).toBe(
+      `Key (obs)=(${REDACTED}) already exists.`,
+    );
+    expect(scrubString(`Key (n)=(${"x".repeat(600)}FIM) already exists.`)).not.toContain("FIM");
+  });
+
+  it("invalid input syntax (en e pt-BR) perde o valor citado, inclusive em JSON escapado", () => {
+    expect(scrubString('invalid input syntax for type integer: "Maria"')).toBe(
+      `invalid input syntax for type integer: ${REDACTED}`,
+    );
+    expect(scrubString('sintaxe de entrada é inválida para tipo integer: "Maria"')).not.toContain("Maria");
+    expect(scrubString('{"message":"invalid input syntax for type integer: \\"Maria\\"","name":"Error"}')).not.toContain("Maria");
+  });
+});
