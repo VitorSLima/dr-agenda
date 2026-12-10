@@ -88,9 +88,47 @@ describe("frames: só query e fragmento saem; o caminho fica", () => {
     ]);
   });
 
+  it("13 dígitos só ficam se forem epoch (começam com 1); telefone com DDI e cartão de 13 somem", () => {
+    const frames = framesOf([
+      { filename: "/_next/static/chunks/a-1700000000000.js" },
+      { filename: "/tel/5511999998888/a.js" },
+      { filename: "/tel/+5511999998888/a.js" },
+      { filename: "/pay/4111111111111/a.js" },
+      { filename: "/pay/a-4111111111111.js" },
+    ]);
+    expect(frames.map((f) => f.filename)).toEqual([
+      "/_next/static/chunks/a-1700000000000.js",
+      "/tel/:redacted/a.js",
+      "/tel/:redacted/a.js",
+      "/pay/:redacted/a.js",
+      "/pay/:redacted",
+    ]);
+  });
+
+  it("@versão só é pacote depois de node_modules/ ou .pnpm/ (ou em node_modules_); fora disso é regra normal", () => {
+    const frames = framesOf([
+      { filename: "/app/maria.silva@1.2.3/x.js" },
+      { filename: "/app/joao@1.2.3/x.js" },
+      { filename: "/app/node_modules/maria.silva@1.2.3/x.js" },
+      { filename: "/app/node_modules/.pnpm/pkg@1.2.3/x.js" },
+      { filename: "/app/.pnpm/@better-auth+core@1.7.30/x.js" },
+      { filename: "/app/_next/node_modules_core@1.7.30_abc.js" },
+      { filename: "/app/node_modules/core@1.7.30/dist/maria.silva@1.2.3/x.js" },
+    ]);
+    expect(frames.map((f) => f.filename)).toEqual([
+      "/app/:redacted/x.js",
+      "/app/:redacted/x.js",
+      "/app/node_modules/maria.silva@1.2.3/x.js",
+      "/app/node_modules/.pnpm/pkg@1.2.3/x.js",
+      "/app/.pnpm/@better-auth+core@1.7.30/x.js",
+      "/app/_next/node_modules_core@1.7.30_abc.js",
+      "/app/node_modules/core@1.7.30/dist/:redacted/x.js",
+    ]);
+  });
+
   it("scrubUrl sem a opção continua igual: nome@versão em caminho de URL é tratado como e-mail", () => {
     expect(scrubUrl("/p/core@1.7.30/x")).toBe("/p/:redacted/x");
-    expect(scrubUrl("/p/core@1.7.30/x", { packages: true })).toBe("/p/core@1.7.30/x");
+    expect(scrubUrl("/p/node_modules/core@1.7.30/x", { packages: true })).toBe("/p/node_modules/core@1.7.30/x");
   });
 
   it("filename sem query/fragmento passa igual; valor vazio ou não string é ignorado", () => {
