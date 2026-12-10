@@ -141,7 +141,12 @@ describe("c4: invalid input syntax (texto de banco)", () => {
     expect(lines.join("\n")).not.toContain("LOGQUOT");
   });
 
-  it.todo("[baixa, pendência] valor de invalid input com mais de 512 caracteres: cauda vaza");
+  it("valor de invalid input com 600 caracteres não vaza a cauda (era pendência baixa)", () => {
+    const out = scrubString(
+      `invalid input syntax for type integer: "${"x".repeat(600)}Silva-PROBEVAL"`,
+    );
+    expect(out).not.toContain("PROBEVAL");
+  });
 });
 
 describe("c4: classe PostgresError e cause no 10º nível", () => {
@@ -175,7 +180,12 @@ describe("c4: classe PostgresError e cause no 10º nível", () => {
     expect(serializeError(top).message).not.toContain("D10VAL");
   });
 
-  it.todo("[baixa, pendência] SQLSTATE no 11º nível da cause: cauda não é lida");
+  it("SQLSTATE no 11º nível da cause (além do limite) não vaza a mensagem externa (era pendência baixa)", () => {
+    let e: Error = Object.assign(new Error("duplicate"), { code: "23505" });
+    for (let i = 0; i < 10; i++) e = new Error(`camada ${i}`, { cause: e });
+    const top = new Error("Falha ao salvar: valor Maria-L11VAL rejeitado", { cause: e });
+    expect(serializeError(top).message).not.toContain("L11VAL");
+  });
 });
 
 describe("c4: cartão com separador de ponto (probe)", () => {
