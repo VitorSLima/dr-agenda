@@ -7,8 +7,8 @@
 export const REDACTED = "[redacted]";
 
 /** Lista A: a chave normalizada é bloqueada se CONTÉM algum termo. */
-export const BLOCKED_KEY_CONTAINS = [
-  "email", "mail", "phone", "telefone", "celular", "whatsapp", "nome", "name",
+const BLOCKED_KEY_CONTAINS = [
+  "mail", "phone", "telefone", "celular", "whatsapp", "nome", "name",
   "cpf", "cnpj", "documento", "nascimento", "birth", "endereco", "address",
   "password", "senha", "passwd", "token", "secret", "apikey", "authorization",
   "cookie", "session", "card", "cartao", "cvv", "cvc", "iban", "signature",
@@ -20,7 +20,7 @@ export const BLOCKED_KEY_CONTAINS = [
 ] as const;
 
 /** Lista B: termos curtos, bloqueados só se a chave normalizada é IGUAL. */
-export const BLOCKED_KEY_EQUALS = [
+const BLOCKED_KEY_EQUALS = [
   "ip", "rg", "cep", "zip", "cid", "pix", "key", "code", "body", "query",
   "content", "text", "notes", "notas", "user", "headers",
   "paciente", "cliente", "patient", "customer",
@@ -40,34 +40,17 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /[\w.+-]{1,64}@[\w-]{1,255}\.[\w.-]{1,255}/g, // e-mail
 ];
 
-/**
- * Texto de erro de banco em qualquer string (não só em Error). Ao achar o marcador, apaga
- * TUDO depois dele até o fim da string (aspas, quebra de linha e tamanho do valor não importam):
- * `Key (col)=...`, `invalid input syntax for type x: ...`, Prisma e `Failed query`.
- * Em JSON escapado do console, isso apaga o resto do campo e o que vem depois: erra para o lado seguro.
- */
-const DB_TEXT_SCRUBBERS: ReadonlyArray<[RegExp, string]> = [
-  [/(\b(?:Key|Chave) \([^)\n]{0,128}\)=)[\s\S]*/gi, `$1${REDACTED}`],
-  [
-    /((?:invalid input (?:syntax|value)|(?:sintaxe|valor) de entrada é inválid[ao])[^:\n]{0,80}:)[\s\S]*/gi,
-    `$1 ${REDACTED}`,
-  ],
-  [/(Invalid `prisma\.[^`\n]{0,128}` invocation:)[\s\S]*/g, `$1 ${REDACTED}`],
-  [/(Failed query:)[\s\S]*/g, `$1 ${REDACTED}`],
-];
-
 /** Padrões numéricos: casam também em ids longos (timestamps), então ficam fora dos ids de request/trace. */
 const NUMERIC_PATTERNS: readonly RegExp[] = [
   /\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, // CNPJ
   /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, // CPF
   /\b(?!1[5-9]\d{11}(?![ .\-/]?\d)\b)(?:\d[ .\-/]?){13,19}\b/g, // cartão, separador espaço . - / (exceção: timestamp em ms = exatamente 13 dígitos, nada depois)
+  /\b\d{4}(?::\d{4}){3}\b/g, // cartão com ":" (só em grupos de 4: hora 14:30:45 não casa)
   /(?<!\d)(?:\+?55[\s.-]?)?\(?\d{2}\)?[\s.-]?(?:9[\s.-]?)?\d{4}[\s.-]?\d{4}\b/g, // telefone BR (hífen, espaço ou ponto; 9 solto)
 ];
 
-export const VALUE_PATTERNS: readonly RegExp[] = [...TOKEN_PATTERNS, ...NUMERIC_PATTERNS];
-
 /** Strings maiores que isso são cortadas antes dos regex (custo previsível). */
-export const MAX_SCRUB_LENGTH = 8_192;
+const MAX_SCRUB_LENGTH = 8_192;
 const TRUNCATED = "[truncated]";
 
 export function isBlockedKey(key: string): boolean {
@@ -103,7 +86,7 @@ function clip(input: string): string {
  */
 export function scrubString(input: string, opts: { numeric?: boolean } = {}): string {
   let out = clip(input);
-  for (const [re, to] of DB_TEXT_SCRUBBERS) out = out.replace(re, to);
+  out = eraseDbText(out);
   for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
   if (opts.numeric !== false) {
     for (const re of NUMERIC_PATTERNS) out = out.replace(re, REDACTED);
@@ -161,31 +144,53 @@ const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/;
 /** Nome de classe de erro de banco (QueryFailedError, DatabaseError, SqlError...), sem lista de drivers. */
 const DB_ERROR_NAME = /(?:Query|Database|Sql|Db)\w*Error$|^Postgres\w*Error$/i;
 
-const DB_MESSAGE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
-  // Postgres, inglês
-  [/duplicate key value|violates unique constraint|\bKey \([^)]*\)=\(.*\) already exists/i, "23505"],
-  [/violates foreign key constraint|\bKey \([^)]*\)=\(.*\) is not present/i, "23503"],
-  [/violates not-null constraint/i, "23502"],
-  [/violates check constraint/i, "23514"],
-  [/invalid input (syntax|value) for (type |enum )?\w+/i, "22P02"],
-  [/\b(relation|column|table) "[^"]*" (of relation "[^"]*" )?(does not exist|already exists)/i, "42P01"],
-  // Postgres, português
-  [/\bChave \([^)]*\)=\(.*\) já existe|duplicar valor da chave|viola a restrição de unicidade/i, "23505"],
-  [/\bChave \([^)]*\)=\(.*\) não está presente|viola a restrição de chave estrangeira/i, "23503"],
-  [/valor nulo na coluna|viola a restrição de não-nulo/i, "23502"],
-  [/viola a restrição de verificação/i, "23514"],
-  [/sintaxe de entrada é inválida|valor de entrada é inválido/i, "22P02"],
-  [/\b(relação|coluna|tabela) "[^"]*" (da relação "[^"]*" )?(não existe|já existe)/i, "42P01"],
-  // genéricos
-  [/\b(?:Key|Chave) \([^)]*\)=\(/i, "error"],
-  [/^\s*Failed query:/, "query-failed"],
-  [/^\s*Invalid `prisma\./i, "error"],
+/**
+ * Marcadores de erro de banco, uma lista só. Usada de duas formas:
+ * 1) inferência: `code` do primeiro marcador que casa com a mensagem (erro sem `code`);
+ * 2) redação (`eraseAfter` definido): em QUALQUER string, apaga TUDO depois do marcador até o
+ *    fim (aspas, quebra de linha e tamanho do valor não importam). Em JSON escapado do console
+ *    apaga o resto do campo e o que vem depois: erra para o lado seguro.
+ * Ordem importa na inferência: os mais específicos primeiro. `infer: false` = marcador genérico
+ * demais para reduzir a mensagem inteira ("index out of range"): só apaga o valor. Cobre en e pt-BR.
+ */
+type DbMarker = { marker: string; code: string; eraseAfter?: string; infer?: false };
+const TO_COLON = String.raw`[^:\n]{0,80}:`;
+const KEY = String.raw`\b(?:Key|Chave) \([^)\n]{0,128}\)\s*=`;
+const DB_MARKERS: readonly DbMarker[] = [
+  // restrições (só inferência: a mensagem não traz o valor)
+  { marker: String.raw`duplicate key value|violates unique constraint|duplicar valor da chave|viola a restrição de unicidade`, code: "23505" },
+  { marker: String.raw`violates foreign key constraint|viola a restrição de chave estrangeira`, code: "23503" },
+  { marker: String.raw`violates not-null constraint|valor nulo na coluna|viola a restrição de não-nulo`, code: "23502" },
+  { marker: String.raw`violates check constraint|viola a restrição de verificação`, code: "23514" },
+  { marker: String.raw`\b(?:relation|column|table|relação|coluna|tabela) "[^"]*" (?:(?:of|da) relation "[^"]*" )?(?:does not exist|already exists|não existe|já existe)`, code: "42P01" },
+  { marker: String.raw`${KEY}\s*\([\s\S]*\)\s+(?:already exists|já existe)`, code: "23505" },
+  { marker: String.raw`${KEY}\s*\([\s\S]*\)\s+(?:is not present|não está presente)`, code: "23503" },
+  // com valor depois do marcador: inferência e redação
+  { marker: String.raw`(?:invalid input (?:syntax|value)|(?:sintaxe|valor) de entrada é inválid[ao])`, code: "22P02", eraseAfter: TO_COLON },
+  { marker: String.raw`malformed [\w ]{1,32} literal`, code: "22P02", eraseAfter: TO_COLON, infer: false },
+  { marker: String.raw`invalid [\w ]{1,32} value`, code: "22P02", eraseAfter: TO_COLON, infer: false },
+  { marker: String.raw`out of range`, code: "22003", eraseAfter: TO_COLON, infer: false },
+  { marker: KEY, code: "error", eraseAfter: "" },
+  { marker: String.raw`Failed query:`, code: "query-failed", eraseAfter: "" },
+  { marker: String.raw`Invalid \`prisma\.[^\`\n]{0,128}\` invocation:`, code: "error", eraseAfter: "" },
 ];
+
+const DB_INFER = DB_MARKERS.filter((m) => m.infer !== false).map((m) => [new RegExp(m.marker, "i"), m.code] as const);
+const DB_ERASE = DB_MARKERS.filter((m) => m.eraseAfter !== undefined).map(
+  (m) => new RegExp(`(${m.marker}${m.eraseAfter})[\\s\\S]*`, "gi"),
+);
+
+/** Apaga tudo depois de cada marcador de erro de banco (ver DB_MARKERS). */
+function eraseDbText(input: string): string {
+  let out = input;
+  for (const re of DB_ERASE) out = out.replace(re, `$1 ${REDACTED}`);
+  return out;
+}
 
 /** Código de banco inferido do texto da mensagem (erro sem `code`); undefined se não parece erro de banco. */
 export function inferDbCode(message: string): string | undefined {
   const head = message.slice(0, MAX_SCRUB_LENGTH);
-  for (const [re, code] of DB_MESSAGE_PATTERNS) if (re.test(head)) return code;
+  for (const [re, code] of DB_INFER) if (re.test(head)) return code;
   return undefined;
 }
 
@@ -313,10 +318,3 @@ function walkValues(value: unknown, depth: number, budget: Budget): unknown {
 export function scrubValues<T>(value: T): T {
   return walkValues(value, 0, { nodes: 0 }) as T;
 }
-
-/** Chaves técnicas (nome do SO/navegador) que a lista de bloqueio pegaria por "name": só regex nos valores. */
-export const SAFE_TECH_KEYS: ReadonlySet<string> = new Set([
-  "os.name",
-  "browser.name",
-  "runtime.name",
-]);

@@ -19,7 +19,6 @@ import {
   MAX_CAUSE_DEPTH,
   redact,
   REDACTED,
-  SAFE_TECH_KEYS,
   scrubString,
   scrubUrl,
   scrubValues,
@@ -54,6 +53,13 @@ function hostOf(url: string): string {
     return "";
   }
 }
+
+/** Chaves técnicas (nome do SO/navegador) que a lista de bloqueio pegaria por "name": só regex nos valores. */
+export const SAFE_TECH_KEYS: ReadonlySet<string> = new Set([
+  "os.name",
+  "browser.name",
+  "runtime.name",
+]);
 
 // ---- eventos -------------------------------------------------------------
 
@@ -175,7 +181,8 @@ export function scrubEvent<T extends Event>(event: T, hint?: EventHint): T | nul
 export function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
   try {
     const category = breadcrumb.category ?? "";
-    if (category === "ui.input" || category === "console") return null;
+    // ui.click leva o seletor do elemento (aria-label, title, name): "Editar Maria Silva" vazaria.
+    if (category === "ui.input" || category === "ui.click" || category === "console") return null;
     const b: Obj = { ...breadcrumb };
     const data = isObj(b.data) ? { ...b.data } : undefined;
     if (data) {

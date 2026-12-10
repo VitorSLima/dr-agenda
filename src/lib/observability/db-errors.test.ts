@@ -443,11 +443,34 @@ describe("erro de banco por campo detail e params (caminho real do pg e do Drizz
   });
 });
 
-describe("pendências novas do ciclo 5 (não bloqueiam; registradas em qa.md)", () => {
-  it.todo("[média] date/time fora do intervalo com data de nascimento: 'date/time field value out of range: \"1990-02-31\"' vaza a data");
-  it.todo("[média/baixa] array mal formado com valor: 'malformed array literal: \"Maria-MALVAL\"' vaza o valor");
-  it.todo("[baixa] Key com espaço ao redor do '=' (formato que o pg não emite) não é redigido");
-  it.todo("[baixa] cartão com separador ':' (4111:1111:1111:1111) não é redigido");
+describe("texto de banco com valor (date/time, array, Key com espaço, cartão com dois-pontos)", () => {
+  it("date/time fora do intervalo não vaza a data de nascimento", () => {
+    const out = scrubString('date/time field value out of range: "1990-02-31"');
+    expect(out).not.toContain("1990-02-31");
+    expect(out).toContain("out of range");
+  });
+
+  it("array mal formado com valor não vaza o valor", () => {
+    expect(scrubString('malformed array literal: "Maria-MALVAL"')).not.toContain("MALVAL");
+  });
+
+  it("outro 'invalid ... value' com valor não vaza", () => {
+    expect(scrubString('invalid boolean value: "Maria-BOOLVAL"')).not.toContain("BOOLVAL");
+  });
+
+  it("Key com espaço ao redor do '=' é redigido", () => {
+    expect(scrubString("Key (nome) = (Maria-ESPVAL) already exists.")).not.toContain("ESPVAL");
+  });
+
+  it("cartão com ':' é redigido; hora e data com hora não", () => {
+    expect(scrubString("cartão 4111:1111:1111:1111")).not.toContain("4111");
+    expect(scrubString("às 14:30:45")).toBe("às 14:30:45");
+    expect(scrubString("09/12/2026 14:30:45")).toBe("09/12/2026 14:30:45");
+  });
+
+  it("'out of range' sem valor (erro comum) não vira erro de banco", () => {
+    expect(serializeError(new Error("index out of range")).message).toBe("index out of range");
+  });
 });
 
 describe("pg sem hint", () => {

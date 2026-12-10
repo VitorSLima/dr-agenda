@@ -301,10 +301,10 @@ describe("correções do ciclo 2 de QA", () => {
 describe("ciclo 3: erro de banco em qualquer texto, chaves e nomes de classe", () => {
   it("scrubString mantém a coluna e apaga tudo depois de Key/Chave (col)=", () => {
     expect(scrubString("Key (email)=(a b@c.d) already exists.")).toBe(
-      `Key (email)=${REDACTED}`,
+      `Key (email)= ${REDACTED}`,
     );
     expect(scrubString("Chave (nome)=(Maria Silva) já existe.")).toBe(
-      `Chave (nome)=${REDACTED}`,
+      `Chave (nome)= ${REDACTED}`,
     );
   });
 
@@ -344,7 +344,7 @@ describe("ciclo 4: cartão com sobra, Key multilinha, invalid input syntax", () 
   });
 
   it("valor de Key com quebra de linha e mais de 512 caracteres sai redigido", () => {
-    expect(scrubString("Key (obs)=(Rua A\nJoao) already exists.")).toBe(`Key (obs)=${REDACTED}`);
+    expect(scrubString("Key (obs)=(Rua A\nJoao) already exists.")).toBe(`Key (obs)= ${REDACTED}`);
     expect(scrubString(`Key (n)=(${"x".repeat(600)}FIM) already exists.`)).not.toContain("FIM");
   });
 

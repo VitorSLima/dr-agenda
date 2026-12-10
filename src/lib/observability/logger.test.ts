@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createLogger, redact,REDACTED } from "@/lib/observability/logger";
+import { createLogger } from "@/lib/observability/logger";
+import { redact, REDACTED } from "@/lib/observability/redact";
 
 type Spy = { mock: { calls: unknown[][] } };
 

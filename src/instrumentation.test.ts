@@ -48,19 +48,20 @@ describe("init condicional do Sentry", () => {
     expect(init).not.toHaveBeenCalled();
   });
 
-  it("client e edge com DSN da UE também mandam só warn e error ao Sentry Logs", async () => {
-    vi.stubEnv("NEXT_PUBLIC_SENTRY_DSN", EU_DSN);
+  it("edge com DSN da UE manda só warn e error ao Sentry Logs", async () => {
     vi.stubEnv("SENTRY_DSN", EU_DSN);
-    await import("@/instrumentation-client");
     await import("../sentry.edge.config");
-    expect(init).toHaveBeenCalledTimes(2);
-    expect(consoleLoggingIntegration).toHaveBeenCalledTimes(2);
-    for (const call of consoleLoggingIntegration.mock.calls) {
-      expect(call[0]).toEqual({ levels: ["warn", "error"] });
-    }
-    for (const call of init.mock.calls) {
-      expect(call[0].integrations).toEqual([{ name: "ConsoleLogs" }]);
-    }
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(consoleLoggingIntegration).toHaveBeenCalledWith({ levels: ["warn", "error"] });
+    expect(init.mock.calls[0]![0].integrations).toEqual([{ name: "ConsoleLogs" }]);
+  });
+
+  it("client inicia sem consoleLoggingIntegration (texto livre do navegador não vai ao Sentry Logs)", async () => {
+    vi.stubEnv("NEXT_PUBLIC_SENTRY_DSN", EU_DSN);
+    await import("@/instrumentation-client");
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(consoleLoggingIntegration).not.toHaveBeenCalled();
+    expect(init.mock.calls[0]![0].integrations).toBeUndefined();
   });
 
   it("register() importa a config do runtime certo", async () => {

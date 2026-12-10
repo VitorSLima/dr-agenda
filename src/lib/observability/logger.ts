@@ -9,8 +9,6 @@
  */
 import { redact, scrubString, serializeError } from "./redact";
 
-export { redact,REDACTED } from "./redact";
-
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type LogFields = {

@@ -191,6 +191,14 @@ describe("correções do ciclo 2 de QA (atributos com objeto)", () => {
 });
 
 describe("scrubBreadcrumb", () => {
+  it("descarta ui.click: o seletor carrega aria-label e title com nome de paciente", () => {
+    expect(
+      scrubBreadcrumb({
+        category: "ui.click",
+        message: 'button[aria-label="Editar Maria Silva"]',
+      }),
+    ).toBeNull();
+  });
   it("descarta ui.input e console", () => {
     expect(scrubBreadcrumb({ category: "ui.input", message: "x" })).toBeNull();
     expect(scrubBreadcrumb({ category: "console", message: "x" })).toBeNull();

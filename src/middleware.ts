@@ -13,5 +13,9 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // Fora do middleware: _next, favicon e arquivos estáticos de public/ (qualquer path com extensão
+// de asset), para não gastar invocações na Vercel. Páginas e rotas de API não têm extensão.
+matcher: [
+    "/((?!_next/static|_next/image|favicon\\.ico|.*\\.(?:svg|png|jpe?g|gif|webp|avif|ico|css|js|map|txt|xml|woff2?|ttf|otf)$).*)",
+  ],
 };

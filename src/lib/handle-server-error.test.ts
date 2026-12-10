@@ -32,6 +32,21 @@ describe("handleServerError", () => {
     expect(line).not.toContain("a@b.com");
   });
 
+  it.each(["Unauthorized", "Clinic not found"])(
+    "'%s' é erro esperado: só log warn, sem captureException",
+    async (message) => {
+      const warnLog = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const out = await handleServerError(new Error(message));
+      expect(out).toBe(DEFAULT_SERVER_ERROR_MESSAGE);
+      expect(captureException).not.toHaveBeenCalled();
+      expect(errorLog).not.toHaveBeenCalled();
+      expect(JSON.parse(String(warnLog.mock.calls[0]![0]))).toMatchObject({
+        level: "warn",
+        requestId: "req-1",
+      });
+    },
+  );
+
   it("captura no Sentry com o requestId como tag", async () => {
     const err = new Error("boom");
     await handleServerError(err);
