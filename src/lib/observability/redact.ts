@@ -168,12 +168,22 @@ function decodeLoose(input: string): string {
   });
 }
 
-/** Decodifica até estabilizar (máx. 3 passadas) e testa o segmento em cada forma. */
-function hasPii(segment: string): boolean {
+/** Versão de pacote colada ao nome (`core@1.7.30`, `@1.0.0-beta.1`): só dígitos e pontos depois do "@". */
+const PACKAGE_VERSION = /@\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
+
+/**
+ * Decodifica até estabilizar (máx. 3 passadas) e testa o segmento em cada forma.
+ * `packages`: caminho de módulo (frames da stack): `nome@versão` não é e-mail. `@escopo` e
+ * `node_modules_@escopo_` já não casam; e-mail de verdade (local@domínio.tld) continua casando.
+ */
+/** Hash de chunk colado ao nome (`a-1234567890123.js`): 13+ dígitos seguidos, só no modo frames. */
+const CHUNK_DIGITS = /\d{13,}/g;
+function hasPii(segment: string, packages = false): boolean {
   let cur = segment;
   for (let i = 0; i < 4; i++) {
+    const probe = packages ? cur.replace(PACKAGE_VERSION, "@v").replace(CHUNK_DIGITS, "0") : cur;
     // scrubString devolve NFC: compara com a forma NFC para texto NFD limpo não virar falso positivo.
-    if (scrubString(cur) !== cur.normalize("NFC")) return true;
+    if (scrubString(probe) !== probe.normalize("NFC")) return true;
     const next = decodeLoose(cur);
     if (next === cur) return false;
     cur = next;
@@ -182,12 +192,16 @@ function hasPii(segment: string): boolean {
   return /%[0-9a-fA-F]{2}/.test(cur);
 }
 
-/** Remove query e fragmento; segmentos de path com PII viram `:redacted`. */
-export function scrubUrl(input: string): string {
+/**
+ * Remove query e fragmento; segmentos de path com PII viram `:redacted`.
+ * `packages: true` (caminho de arquivo em frame de stack): `nome@versão` e `@escopo` ficam.
+ */
+export function scrubUrl(input: string, opts: { packages?: boolean } = {}): string {
+  const packages = opts.packages === true;
   const scrubPath = (path: string) =>
     path
       .split("/")
-      .map((seg) => (hasPii(seg) ? ":redacted" : seg))
+      .map((seg) => (hasPii(seg, packages) ? ":redacted" : seg))
       .join("/");
 
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(input)) {

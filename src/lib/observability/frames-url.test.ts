@@ -1,6 +1,7 @@
 import type { Event } from "@sentry/nextjs";
 import { describe, expect, it } from "vitest";
 
+import { scrubUrl } from "./redact";
 import { scrubEvent } from "./sentry-shared";
 
 type Frame = { filename?: string; abs_path?: string; function?: string };
@@ -16,14 +17,14 @@ describe("frames: só query e fragmento saem; o caminho fica", () => {
     const [a, b, c] = framesOf([
       { filename: "/app/node_modules/@better-auth/core/dist/x.js?v=1", abs_path: "file:///app/node_modules/@better-auth/core/dist/x.js?v=1" },
       { filename: "https://app.exemplo.com/_next/static/chunks/node_modules_@better-auth_core_abc123.js" },
-      { filename: "webpack-internal:///(rsc)/./node_modules/@sentry/nextjs/build/esm/x.js", abs_path: "node_modules/.pnpm/@better-auth+core@1.7.30/x.js" },
+      { filename: "webpack-internal:///(rsc)/node_modules/@sentry/nextjs/build/esm/x.js", abs_path: "node_modules/.pnpm/@better-auth+core@1.7.30/x.js" },
     ]);
     expect(a).toEqual({
       filename: "/app/node_modules/@better-auth/core/dist/x.js",
       abs_path: "file:///app/node_modules/@better-auth/core/dist/x.js",
     });
     expect(b!.filename).toBe("https://app.exemplo.com/_next/static/chunks/node_modules_@better-auth_core_abc123.js");
-    expect(c!.filename).toBe("webpack-internal:///(rsc)/./node_modules/@sentry/nextjs/build/esm/x.js");
+    expect(c!.filename).toBe("webpack-internal:///(rsc)/node_modules/@sentry/nextjs/build/esm/x.js");
     expect(c!.abs_path).toBe("node_modules/.pnpm/@better-auth+core@1.7.30/x.js");
   });
 
@@ -37,6 +38,53 @@ describe("frames: só query e fragmento saem; o caminho fica", () => {
     expect(frames[0]).toEqual({ filename: "https://a.com/_next/x.js", abs_path: "https://a.com/_next/x.js" });
     expect(frames[1]!.filename).toBe("/x.js");
     expect(frames[2]!.filename).toBe("/x.js");
+  });
+
+  it("nome@versão e @escopo não são e-mail; e-mail de verdade no mesmo caminho continua :redacted", () => {
+    const frames = framesOf([
+      { filename: "/app/node_modules/core@1.7.30/dist/x.js" },
+      { filename: "/app/node_modules/pkg@2.0.0-beta.1/x.js" },
+      { filename: "/app/node_modules/.pnpm/@better-auth+core@1.7.30/node_modules/@better-auth/core/x.js" },
+      { filename: "/app/node_modules_@better-auth_core_abc123.js" },
+      { filename: "/app/joao@exemplo.com@1.0.0/x.js" },
+      { filename: "/app/node_modules/core@1.7.30/joao@exemplo.com/x.js" },
+      { filename: "/app/joao@exemplo.com/x.js" },
+    ]);
+    expect(frames.map((f) => f.filename)).toEqual([
+      "/app/node_modules/core@1.7.30/dist/x.js",
+      "/app/node_modules/pkg@2.0.0-beta.1/x.js",
+      "/app/node_modules/.pnpm/@better-auth+core@1.7.30/node_modules/@better-auth/core/x.js",
+      "/app/node_modules_@better-auth_core_abc123.js",
+      "/app/:redacted/x.js",
+      "/app/node_modules/core@1.7.30/:redacted/x.js",
+      "/app/:redacted/x.js",
+    ]);
+  });
+
+  it("hash de chunk com 13+ dígitos fica inteiro; CPF e telefone no caminho continuam :redacted", () => {
+    const frames = framesOf([
+      { filename: "/_next/static/chunks/a-1234567890123.js" },
+      { filename: "/_next/static/chunks/app-12345678901234567.js" },
+      { filename: "/_next/static/chunks/chunk-1700000000000.js?v=1#x" },
+      { filename: "/app/12345678909/x.js" },
+      { filename: "/app/123.456.789-09/x.js" },
+      { filename: "/app/11999998888/x.js" },
+      { filename: "/app/(11) 99999-8888/x.js" },
+    ]);
+    expect(frames.map((f) => f.filename)).toEqual([
+      "/_next/static/chunks/a-1234567890123.js",
+      "/_next/static/chunks/app-12345678901234567.js",
+      "/_next/static/chunks/chunk-1700000000000.js",
+      "/app/:redacted/x.js",
+      "/app/:redacted/x.js",
+      "/app/:redacted/x.js",
+      "/app/:redacted/x.js",
+    ]);
+  });
+
+  it("scrubUrl sem a opção continua igual: nome@versão em caminho de URL é tratado como e-mail", () => {
+    expect(scrubUrl("/p/core@1.7.30/x")).toBe("/p/:redacted/x");
+    expect(scrubUrl("/p/core@1.7.30/x", { packages: true })).toBe("/p/core@1.7.30/x");
   });
 
   it("filename sem query/fragmento passa igual; valor vazio ou não string é ignorado", () => {

@@ -29,7 +29,7 @@ describe("5a. user.id passa por scrubString", () => {
 describe("5b. frames da stack por allowlist", () => {
   const frame = {
     filename: "https://site.com/_next/static/chunks/a.js?email=joao@exemplo.com",
-    abs_path: "https://site.com/_next/static/chunks/a.js#email=joao@exemplo.com", // caminho fica; query e fragmento saem (frames-url.test.ts)
+    abs_path: "https://site.com/_next/static/chunks/joao@exemplo.com.js",
     function: "tratar",
     module: "app/tratar",
     lineno: 10,
