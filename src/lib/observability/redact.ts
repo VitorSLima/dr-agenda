@@ -17,6 +17,7 @@ const BLOCKED_KEY_CONTAINS = [
   "medicamento", "alergia", "queixa", "convenio", "carteirinha", "observac",
   "prompt", "resposta", "answer", "conteudo",
   "clientip", "remoteip", "userip",
+  "logradouro", "complemento", "bairro", "remoteaddr",
 ] as const;
 
 /** Lista B: termos curtos, bloqueados só se a chave normalizada é IGUAL. */
@@ -25,6 +26,7 @@ const BLOCKED_KEY_EQUALS = [
   "content", "text", "notes", "notas", "user", "headers",
   "paciente", "cliente", "patient", "customer",
   "pacientes", "clientes", "patients", "customers",
+  "rua",
 ] as const;
 
 /**
@@ -37,8 +39,16 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /\b(?:sk|rk|pk)_(?:live|test)_\w+\b/g, // chaves Stripe
   /\bwhsec_\w+\b/g,
   /\b\w+:\/\/[^\s:/]+:[^\s@]+@/g, // URL com senha
-  /[\w.+-]{1,64}@[\w-]{1,255}\.[\w.-]{1,255}/g, // e-mail
+  /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,255}\.[\p{L}\p{N}.-]{1,255}/gu, // e-mail (Unicode: joão@x.com)
 ];
+
+/**
+ * "senha=abc", "token: xyz" em texto livre: mantém o nome e o separador, troca só o valor.
+ * Sem \b à esquerda para pegar access_token=, authToken= e afins; o nome precisa ser seguido
+ * direto de [=:] (aspas opcionais, JSON em texto), então "token expirado" e "token_type=" ficam.
+ * Idempotente: o valor trocado ("[redacted]") é trocado de novo por ele mesmo.
+ */
+const KEYED_SECRET = /((?:senha|password|passwd|pwd|token|secret|api[_-]?key)["']?\s*[=:]\s*)\S+/gi;
 
 /** Padrões numéricos: casam também em ids longos (timestamps), então ficam fora dos ids de request/trace. */
 const NUMERIC_PATTERNS: readonly RegExp[] = [
@@ -88,6 +98,7 @@ export function scrubString(input: string, opts: { numeric?: boolean } = {}): st
   let out = clip(input);
   out = eraseDbText(out);
   for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
+  out = out.replace(KEYED_SECRET, `$1${REDACTED}`);
   if (opts.numeric !== false) {
     for (const re of NUMERIC_PATTERNS) out = out.replace(re, REDACTED);
   }
