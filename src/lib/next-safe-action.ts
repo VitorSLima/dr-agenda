@@ -1,9 +1,11 @@
+import * as Sentry from "@sentry/nextjs";
 import { headers } from "next/headers";
 import { createSafeActionClient } from "next-safe-action";
 
 import { auth } from "@/lib/auth";
+import { handleServerError } from "@/lib/handle-server-error";
 
-export const actionClient = createSafeActionClient();
+export const actionClient = createSafeActionClient({ handleServerError });
 
 export const protectedActionClient = actionClient.use(async ({ next }) => {
   const session = await auth.api.getSession({
@@ -12,6 +14,8 @@ export const protectedActionClient = actionClient.use(async ({ next }) => {
   if (!session?.user) {
     throw new Error("Unauthorized");
   }
+  // Só o id interno: nunca e-mail, nome ou IP.
+  Sentry.setUser({ id: session.user.id });
   return next({ ctx: { user: session.user } });
 });
 
