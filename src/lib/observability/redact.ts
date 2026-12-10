@@ -17,6 +17,7 @@ const BLOCKED_KEY_CONTAINS = [
   "medicamento", "alergia", "queixa", "convenio", "carteirinha", "observac",
   "prompt", "resposta", "answer", "conteudo",
   "clientip", "remoteip", "userip",
+  "logradouro", "complemento", "bairro", "remoteaddr",
 ] as const;
 
 /** Lista B: termos curtos, bloqueados só se a chave normalizada é IGUAL. */
@@ -25,6 +26,7 @@ const BLOCKED_KEY_EQUALS = [
   "content", "text", "notes", "notas", "user", "headers",
   "paciente", "cliente", "patient", "customer",
   "pacientes", "clientes", "patients", "customers",
+  "rua",
 ] as const;
 
 /**
@@ -37,8 +39,65 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /\b(?:sk|rk|pk)_(?:live|test)_\w+\b/g, // chaves Stripe
   /\bwhsec_\w+\b/g,
   /\b\w+:\/\/[^\s:/]+:[^\s@]+@/g, // URL com senha
-  /[\w.+-]{1,64}@[\w-]{1,255}\.[\w.-]{1,255}/g, // e-mail
+  /[\p{L}\p{N}\p{M}._%+-]{1,64}@[\p{L}\p{N}\p{M}-]{1,255}\.[\p{L}\p{N}\p{M}.-]{1,255}/gu, // e-mail (Unicode, inclui marcas combinantes: joão@x.com em NFC e NFD)
 ];
+
+/**
+ * "senha=abc", "token: xyz", "Authorization: Basic ...", "cookie: session=..." em texto livre:
+ * mantém o nome e o separador, troca só o valor. Sem \b à esquerda (pega access_token=, authToken=).
+ * Todos os nomes aceitam "=" e ":", com ou sem aspas na chave (também escapadas: JSON dentro de string).
+ * O nome precisa vir colado no separador, então "token expirado", "token_type=" e "Tokens: 3" ficam.
+ * Valor:
+ *  - com aspas (" ' ou \" escapada, em qualquer nível de escape): até a aspa de fechamento do mesmo
+ *    nível, qualquer que seja o tamanho, espaços ou separadores dentro;
+ *  - sem aspas: SEMPRE até o fim da linha ("\n"; "\r" solto não encerra: o resto da linha é valor), sem
+ *    parar em espaço, & , ; (senha pode ter qualquer um deles). Aspa aberta sem fechamento cai aqui.
+ * Linear: o texto já vem cortado em MAX_SCRUB_LENGTH. Idempotente: "[redacted]" vira "[redacted]".
+ */
+const KEYED_SECRET =
+  /(?:senha|password|passwd|pwd|token|secret|api[_-]?key|authorization|cookies?|session(?:[_-]?id)?)(?:\\*["'])?[ \t]*[=:][ \t]*/gi;
+const OPEN_QUOTE = /\\*["']/y;
+const UNTIL_EOL = /[^\n]*/y;
+
+/** Fim do valor entre aspas: a aspa `quote` precedida por `n` barras (n=0: aspa comum, barras em par). */
+function closingQuote(input: string, quote: string, from: number, n: number): number {
+  for (let j = input.indexOf(quote, from); j !== -1; j = input.indexOf(quote, j + 1)) {
+    let run = 0;
+    while (run < j - from && input[j - 1 - run] === "\\") run++;
+    if (n === 0 ? run % 2 === 0 : run === n) return j - n;
+  }
+  return -1;
+}
+
+function scrubKeyed(input: string): string {
+  let out = "";
+  let last = 0;
+  KEYED_SECRET.lastIndex = 0;
+  for (let m = KEYED_SECRET.exec(input); m; m = KEYED_SECRET.exec(input)) {
+    const valueStart = KEYED_SECRET.lastIndex;
+    let from = valueStart;
+    let to = -1;
+    OPEN_QUOTE.lastIndex = valueStart;
+    const open = OPEN_QUOTE.exec(input);
+    if (open) {
+      const quote = open[0].slice(-1);
+      from = valueStart + open[0].length;
+      to = closingQuote(input, quote, from, open[0].length - 1);
+      if (to === -1) from = valueStart; // sem fechamento: regra sem aspas, incluindo a aspa
+    }
+    if (to === -1) {
+      UNTIL_EOL.lastIndex = from;
+      to = from + (UNTIL_EOL.exec(input)?.[0].length ?? 0);
+      if (input[to - 1] === "\r" && input[to] === "\n") to--; // CRLF: o \r do fim de linha não é valor
+    }
+    if (to > from) {
+      out += input.slice(last, from) + REDACTED;
+      last = to;
+    }
+    KEYED_SECRET.lastIndex = Math.max(to, valueStart);
+  }
+  return out + input.slice(last);
+}
 
 /** Padrões numéricos: casam também em ids longos (timestamps), então ficam fora dos ids de request/trace. */
 const NUMERIC_PATTERNS: readonly RegExp[] = [
@@ -85,9 +144,11 @@ function clip(input: string): string {
  * `numeric: false` pula CPF, CNPJ, cartão e telefone: para ids de request/trace.
  */
 export function scrubString(input: string, opts: { numeric?: boolean } = {}): string {
-  let out = clip(input);
+  // NFC: acento decomposto (NFD) vira letra única, então os regex enxergam a mesma forma.
+  let out = clip(input).normalize("NFC");
   out = eraseDbText(out);
   for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
+  out = scrubKeyed(out);
   if (opts.numeric !== false) {
     for (const re of NUMERIC_PATTERNS) out = out.replace(re, REDACTED);
   }
@@ -111,12 +172,14 @@ function decodeLoose(input: string): string {
 function hasPii(segment: string): boolean {
   let cur = segment;
   for (let i = 0; i < 4; i++) {
-    if (scrubString(cur) !== cur) return true;
+    // scrubString devolve NFC: compara com a forma NFC para texto NFD limpo não virar falso positivo.
+    if (scrubString(cur) !== cur.normalize("NFC")) return true;
     const next = decodeLoose(cur);
     if (next === cur) return false;
     cur = next;
   }
-  return false;
+  // Ainda codificado depois das passadas: não dá para provar que está limpo.
+  return /%[0-9a-fA-F]{2}/.test(cur);
 }
 
 /** Remove query e fragmento; segmentos de path com PII viram `:redacted`. */
@@ -130,7 +193,7 @@ export function scrubUrl(input: string): string {
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(input)) {
     try {
       const url = new URL(input);
-      return `${url.protocol}//${url.host}${scrubPath(url.pathname)}`;
+      return `${url.protocol}//${hasPii(url.host) ? ":redacted" : url.host}${scrubPath(url.pathname)}`;
     } catch {
       // cai no tratamento genérico abaixo
     }
@@ -306,7 +369,9 @@ export function redact<T>(value: T): T {
 
 function walkValues(value: unknown, depth: number, budget: Budget): unknown {
   if (typeof value === "string") return scrubString(value);
-  if (!value || typeof value !== "object" || depth >= MAX_DEPTH) return value;
+  if (!value || typeof value !== "object") return value;
+  // Abaixo do limite não dá para limpar: troca a subárvore em vez de devolver o original.
+  if (depth >= MAX_DEPTH) return REDACTED;
   if (++budget.nodes > MAX_NODES) return TRUNCATED;
   if (Array.isArray(value)) return value.map((v) => walkValues(v, depth + 1, budget));
   const out: Record<string, unknown> = {};
