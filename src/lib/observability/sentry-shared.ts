@@ -78,12 +78,15 @@ function dbMessages(original: unknown): { messages: string[]; code?: string } {
   return { messages, code };
 }
 
+/** Caminho de frame: tira só ?query e #fragmento. Não passa por scrubUrl (ele troca trechos com "@", como @better-auth). */
+const stripQueryAndFragment = (path: string) => path.split(/[?#]/, 1)[0] ?? "";
+
 /** Só campos técnicos do frame; vars, context_line, pre/post_context e o resto ficam de fora. */
 function scrubFrame(frame: unknown): Obj | null {
   if (!isObj(frame)) return null;
   const out: Obj = {};
   for (const k of ["filename", "abs_path"]) {
-    if (typeof frame[k] === "string") out[k] = scrubUrl(frame[k]);
+    if (typeof frame[k] === "string") out[k] = stripQueryAndFragment(frame[k]);
   }
   for (const k of ["function", "module"]) {
     if (typeof frame[k] === "string") out[k] = scrubString(frame[k]);
