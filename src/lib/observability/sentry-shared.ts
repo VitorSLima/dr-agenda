@@ -16,6 +16,7 @@ import {
   findDbCode,
   inferDbCode,
   isBlockedKey,
+  MAX_CAUSE_DEPTH,
   redact,
   REDACTED,
   SAFE_TECH_KEYS,
@@ -60,7 +61,7 @@ function dbMessages(original: unknown): { messages: string[]; code?: string } {
   const messages: string[] = [];
   let code: string | undefined;
   let cur: unknown = original;
-  for (let i = 0; i < 10 && cur instanceof Error; i++) {
+  for (let i = 0; i < MAX_CAUSE_DEPTH && cur instanceof Error; i++) {
     const c = findDbCode(cur);
     if (c) {
       code ??= c;

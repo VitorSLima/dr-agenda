@@ -299,12 +299,12 @@ describe("correções do ciclo 2 de QA", () => {
 });
 
 describe("ciclo 3: erro de banco em qualquer texto, chaves e nomes de classe", () => {
-  it("scrubString mantém a coluna e troca o valor de Key/Chave", () => {
+  it("scrubString mantém a coluna e apaga tudo depois de Key/Chave (col)=", () => {
     expect(scrubString("Key (email)=(a b@c.d) already exists.")).toBe(
-      `Key (email)=(${REDACTED}) already exists.`,
+      `Key (email)=${REDACTED}`,
     );
     expect(scrubString("Chave (nome)=(Maria Silva) já existe.")).toBe(
-      `Chave (nome)=(${REDACTED}) já existe.`,
+      `Chave (nome)=${REDACTED}`,
     );
   });
 
@@ -344,9 +344,7 @@ describe("ciclo 4: cartão com sobra, Key multilinha, invalid input syntax", () 
   });
 
   it("valor de Key com quebra de linha e mais de 512 caracteres sai redigido", () => {
-    expect(scrubString("Key (obs)=(Rua A\nJoao) already exists.")).toBe(
-      `Key (obs)=(${REDACTED}) already exists.`,
-    );
+    expect(scrubString("Key (obs)=(Rua A\nJoao) already exists.")).toBe(`Key (obs)=${REDACTED}`);
     expect(scrubString(`Key (n)=(${"x".repeat(600)}FIM) already exists.`)).not.toContain("FIM");
   });
 
@@ -356,5 +354,29 @@ describe("ciclo 4: cartão com sobra, Key multilinha, invalid input syntax", () 
     );
     expect(scrubString('sintaxe de entrada é inválida para tipo integer: "Maria"')).not.toContain("Maria");
     expect(scrubString('{"message":"invalid input syntax for type integer: \\"Maria\\"","name":"Error"}')).not.toContain("Maria");
+  });
+});
+
+describe("ciclo 5: corte total depois do marcador, cartão com qualquer separador, cause além do limite", () => {
+  it("aspas internas e quebra de linha no valor não deixam resto", () => {
+    expect(scrubString('invalid input syntax for type integer: "Maria "JJ" Silva-X"')).toBe(
+      `invalid input syntax for type integer: ${REDACTED}`,
+    );
+    expect(scrubString('sintaxe de entrada é inválida para tipo integer: "Maria\nSilva-Y"')).not.toContain("Silva");
+  });
+
+  it("cartão aceita ponto e barra como separador; timestamp de 13 dígitos continua intacto", () => {
+    expect(scrubString("cartão 4111.1111.1111.1111")).not.toContain("4111");
+    expect(scrubString("cartão 4111/1111/1111/1111")).not.toContain("4111");
+    expect(scrubString("1512345678901.234")).not.toContain("1512345678901");
+    expect(scrubString("ts 1733789012345")).toBe("ts 1733789012345");
+    expect(scrubString("09/12/2026 14:30:45")).toBe("09/12/2026 14:30:45");
+  });
+
+  it("cause além do limite vira erro de banco desconhecido (mensagem vira o tipo)", () => {
+    let e: Error = new Error("fundo");
+    for (let i = 0; i < 12; i++) e = new Error(`camada ${i}`, { cause: e });
+    const top = new Error("valor Maria-LONGO rejeitado", { cause: e });
+    expect(safeErrorMessage(top)).toBe("Error: error");
   });
 });

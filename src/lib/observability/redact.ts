@@ -41,18 +41,15 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
- * Texto de erro de banco em qualquer string (não só em Error): o valor some, o resto fica.
- * `Key (col)=(valor) already exists` vira `Key (col)=([redacted]) already exists`;
- * Prisma e `Failed query` carregam o argumento e os parâmetros depois do cabeçalho.
+ * Texto de erro de banco em qualquer string (não só em Error). Ao achar o marcador, apaga
+ * TUDO depois dele até o fim da string (aspas, quebra de linha e tamanho do valor não importam):
+ * `Key (col)=...`, `invalid input syntax for type x: ...`, Prisma e `Failed query`.
+ * Em JSON escapado do console, isso apaga o resto do campo e o que vem depois: erra para o lado seguro.
  */
 const DB_TEXT_SCRUBBERS: ReadonlyArray<[RegExp, string]> = [
+  [/(\b(?:Key|Chave) \([^)\n]{0,128}\)=)[\s\S]*/gi, `$1${REDACTED}`],
   [
-    /(\b(?:Key|Chave) \([^)\n]{0,128}\)=\()[\s\S]{0,4096}?(\)(?=\s+(?:already|is not|já|não)|[.\s]*$))/gim,
-    `$1${REDACTED}$2`,
-  ],
-  [
-    // "invalid input syntax for type integer: "valor"" (en) e "sintaxe de entrada é inválida para tipo ...: "valor"" (pt-BR)
-    /((?:invalid input (?:syntax|value)|(?:sintaxe|valor) de entrada é inválid[ao]) (?:for|para) [^:\n]{0,64}:)\s*(?:\\?"[^"\n]{0,512}"|[^\n]{0,512})/gi,
+    /((?:invalid input (?:syntax|value)|(?:sintaxe|valor) de entrada é inválid[ao])[^:\n]{0,80}:)[\s\S]*/gi,
     `$1 ${REDACTED}`,
   ],
   [/(Invalid `prisma\.[^`\n]{0,128}` invocation:)[\s\S]*/g, `$1 ${REDACTED}`],
@@ -63,7 +60,7 @@ const DB_TEXT_SCRUBBERS: ReadonlyArray<[RegExp, string]> = [
 const NUMERIC_PATTERNS: readonly RegExp[] = [
   /\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, // CNPJ
   /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, // CPF
-  /\b(?!1[5-9]\d{11}(?![ -]?\d)\b)(?:\d[ -]?){13,19}\b/g, // cartão (exceção: timestamp em ms = exatamente 13 dígitos, nada de dígito depois)
+  /\b(?!1[5-9]\d{11}(?![ .\-/]?\d)\b)(?:\d[ .\-/]?){13,19}\b/g, // cartão, separador espaço . - / (exceção: timestamp em ms = exatamente 13 dígitos, nada depois)
   /(?<!\d)(?:\+?55[\s.-]?)?\(?\d{2}\)?[\s.-]?(?:9[\s.-]?)?\d{4}[\s.-]?\d{4}\b/g, // telefone BR (hífen, espaço ou ponto; 9 solto)
 ];
 
@@ -192,19 +189,25 @@ export function inferDbCode(message: string): string | undefined {
   return undefined;
 }
 
+/** Níveis da cadeia `cause` lidos; além disso o resto é tratado como erro de banco desconhecido. */
+export const MAX_CAUSE_DEPTH = 10;
+
 const hasStr = (o: object, k: string) => typeof (o as Record<string, unknown>)[k] === "string";
 
 /**
- * Procura sinal de erro de banco na cadeia `cause` (até 10 níveis), nesta ordem:
+ * Procura sinal de erro de banco na cadeia `cause` (até MAX_CAUSE_DEPTH níveis; o que passar disso vira "error"), nesta ordem:
  * 1) `code` SQLSTATE ou Prisma (Pxxxx); 2) formato do pg (`severity` + `routine`) ou nome de classe
  * terminado em QueryError/DatabaseError/SqlError/DbError, código "error"; 3) padrões do texto da mensagem (en e pt-BR).
  */
 export function findDbCode(err: unknown): string | undefined {
   const chain: object[] = [];
-  for (let cur: unknown = err, i = 0; cur && typeof cur === "object" && i < 10; i++) {
+  let cur: unknown = err;
+  for (let i = 0; cur && typeof cur === "object" && i < MAX_CAUSE_DEPTH; i++) {
     chain.push(cur);
     cur = (cur as { cause?: unknown }).cause;
   }
+  // Cadeia mais longa que o limite: o resto não é lido, então vale como erro de banco desconhecido.
+  const beyondLimit = Boolean(cur) && typeof cur === "object";
   for (const e of chain) {
     const { code } = e as { code?: unknown };
     if (typeof code === "string" && (SQLSTATE.test(code) || /^P\d{4}$/.test(code))) return code;
@@ -221,7 +224,7 @@ export function findDbCode(err: unknown): string | undefined {
       if (inferred) return inferred;
     }
   }
-  return undefined;
+  return beyondLimit ? "error" : undefined;
 }
 
 /**
