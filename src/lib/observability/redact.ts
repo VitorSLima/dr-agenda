@@ -39,7 +39,7 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /\b(?:sk|rk|pk)_(?:live|test)_\w+\b/g, // chaves Stripe
   /\bwhsec_\w+\b/g,
   /\b\w+:\/\/[^\s:/]+:[^\s@]+@/g, // URL com senha
-  /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,255}\.[\p{L}\p{N}.-]{1,255}/gu, // e-mail (Unicode: joão@x.com)
+  /[\p{L}\p{N}\p{M}._%+-]{1,64}@[\p{L}\p{N}\p{M}-]{1,255}\.[\p{L}\p{N}\p{M}.-]{1,255}/gu, // e-mail (Unicode, inclui marcas combinantes: joão@x.com em NFC e NFD)
 ];
 
 /**
@@ -95,7 +95,8 @@ function clip(input: string): string {
  * `numeric: false` pula CPF, CNPJ, cartão e telefone: para ids de request/trace.
  */
 export function scrubString(input: string, opts: { numeric?: boolean } = {}): string {
-  let out = clip(input);
+  // NFC: acento decomposto (NFD) vira letra única, então os regex enxergam a mesma forma.
+  let out = clip(input).normalize("NFC");
   out = eraseDbText(out);
   for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
   out = out.replace(KEYED_SECRET, `$1${REDACTED}`);
@@ -122,12 +123,14 @@ function decodeLoose(input: string): string {
 function hasPii(segment: string): boolean {
   let cur = segment;
   for (let i = 0; i < 4; i++) {
-    if (scrubString(cur) !== cur) return true;
+    // scrubString devolve NFC: compara com a forma NFC para texto NFD limpo não virar falso positivo.
+    if (scrubString(cur) !== cur.normalize("NFC")) return true;
     const next = decodeLoose(cur);
     if (next === cur) return false;
     cur = next;
   }
-  return false;
+  // Ainda codificado depois das passadas: não dá para provar que está limpo.
+  return /%[0-9a-fA-F]{2}/.test(cur);
 }
 
 /** Remove query e fragmento; segmentos de path com PII viram `:redacted`. */
@@ -141,7 +144,7 @@ export function scrubUrl(input: string): string {
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(input)) {
     try {
       const url = new URL(input);
-      return `${url.protocol}//${url.host}${scrubPath(url.pathname)}`;
+      return `${url.protocol}//${hasPii(url.host) ? ":redacted" : url.host}${scrubPath(url.pathname)}`;
     } catch {
       // cai no tratamento genérico abaixo
     }
@@ -317,7 +320,9 @@ export function redact<T>(value: T): T {
 
 function walkValues(value: unknown, depth: number, budget: Budget): unknown {
   if (typeof value === "string") return scrubString(value);
-  if (!value || typeof value !== "object" || depth >= MAX_DEPTH) return value;
+  if (!value || typeof value !== "object") return value;
+  // Abaixo do limite não dá para limpar: troca a subárvore em vez de devolver o original.
+  if (depth >= MAX_DEPTH) return REDACTED;
   if (++budget.nodes > MAX_NODES) return TRUNCATED;
   if (Array.isArray(value)) return value.map((v) => walkValues(v, depth + 1, budget));
   const out: Record<string, unknown> = {};

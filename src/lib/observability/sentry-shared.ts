@@ -78,6 +78,26 @@ function dbMessages(original: unknown): { messages: string[]; code?: string } {
   return { messages, code };
 }
 
+/** Só campos técnicos do frame; vars, context_line, pre/post_context e o resto ficam de fora. */
+function scrubFrame(frame: unknown): Obj | null {
+  if (!isObj(frame)) return null;
+  const out: Obj = {};
+  for (const k of ["filename", "abs_path"]) {
+    if (typeof frame[k] === "string") out[k] = scrubUrl(frame[k]);
+  }
+  for (const k of ["function", "module"]) {
+    if (typeof frame[k] === "string") out[k] = scrubString(frame[k]);
+  }
+  for (const k of ["lineno", "colno"]) if (typeof frame[k] === "number") out[k] = frame[k];
+  if (typeof frame.in_app === "boolean") out.in_app = frame.in_app;
+  return out;
+}
+
+function scrubStacktrace(stacktrace: unknown): Obj | undefined {
+  if (!isObj(stacktrace) || !Array.isArray(stacktrace.frames)) return undefined;
+  return { frames: stacktrace.frames.map(scrubFrame).filter(Boolean) };
+}
+
 function scrubExceptionValue(v: Obj, db: ReturnType<typeof dbMessages>): Obj {
   const type = typeof v.type === "string" ? v.type : "Error";
   const value = typeof v.value === "string" ? v.value : "";
@@ -87,6 +107,11 @@ function scrubExceptionValue(v: Obj, db: ReturnType<typeof dbMessages>): Obj {
   const out: Obj = { ...v, type: scrubString(type) };
   out.value = isDb ? `${type}: ${db.code ?? inferred ?? "error"}` : scrubString(value);
   if (isObj(v.mechanism)) out.mechanism = redact(v.mechanism);
+  if ("stacktrace" in v) {
+    const stacktrace = scrubStacktrace(v.stacktrace);
+    if (stacktrace) out.stacktrace = stacktrace;
+    else delete out.stacktrace;
+  }
   return out;
 }
 
@@ -109,7 +134,7 @@ function scrubRequest(request: Obj): Obj {
 function scrub(event: Obj, hint?: EventHint): Obj {
   const e: Obj = { ...event };
 
-  if (isObj(e.user) && e.user.id !== undefined) e.user = { id: String(e.user.id) };
+  if (isObj(e.user) && e.user.id !== undefined) e.user = { id: scrubString(String(e.user.id)) };
   else delete e.user;
 
   if (isObj(e.request)) e.request = scrubRequest(e.request);
