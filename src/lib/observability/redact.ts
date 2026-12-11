@@ -39,7 +39,7 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /\b(?:sk|rk|pk)_(?:live|test)_\w+\b/g, // chaves Stripe
   /\bwhsec_\w+\b/g,
   /\b\w+:\/\/[^\s:/]+:[^\s@]+@/g, // URL com senha
-  /[\p{L}\p{N}\p{M}._%+-]{1,64}(?:@|%(?:25){0,3}40)[\p{L}\p{N}\p{M}-]{1,255}(?:\.|%(?:25){0,3}2E)(?:[\p{L}\p{N}\p{M}.-]|%(?:25){0,3}2E){1,255}/giu, // e-mail (Unicode, inclui marcas combinantes: joão@x.com em NFC e NFD; "@" e "." também percent-encoded, até 3 níveis de %25: %40, %2540, %2E)
+  /[\p{L}\p{N}\p{M}._%+-]{1,64}@[\p{L}\p{N}\p{M}-]{1,255}\.[\p{L}\p{N}\p{M}.-]{1,255}/gu, // e-mail (Unicode, inclui marcas combinantes: joão@x.com em NFC e NFD; "@" e "." codificados em %XX chegam já decodificados, ver scrubString)
 ];
 
 /**
@@ -125,13 +125,50 @@ export function isBlockedKey(key: string): boolean {
 /** Caracteres de formatação invisíveis (U+200B, U+FEFF, soft hyphen…): não contam para casar PII. */
 const CONTROL_FORMAT = /\p{Cf}/gu;
 
+const PERCENT_RUN = /(?:%[0-9a-fA-F]{2})+/g;
+/** Níveis máximos de percent-encoding desfeitos (%2540 = 2 níveis). */
+const MAX_DECODE_LEVELS = 8;
+
+/** Decodifica uma corrida de %XX. UTF-8 inválido: decodifica só os bytes ASCII, o resto fica como está. */
+function decodeRun(run: string): string {
+  let out: string;
+  try {
+    out = decodeURIComponent(run);
+  } catch {
+    out = run.replace(/%[0-7][0-9a-fA-F]/g, (c) => String.fromCharCode(parseInt(c.slice(1), 16)));
+  }
+  // Controle decodificado (%0A, %0D…) não vira quebra de linha na saída: vira espaço.
+  return out.replace(/[\u0000-\u001f\u007f]/g, " ");
+}
+
 /**
- * Forma dobrada: NFKC ("＠" largo vira "@", acento decomposto vira letra única) sem caracteres de
- * formatação (U+200B/U+FEFF no meio do e-mail somem). A entrada é limitada a 4x MAX_SCRUB_LENGTH
- * antes de normalizar, para o custo ser linear e previsível.
+ * Desfaz percent-encoding em laço até estabilizar (máx. MAX_DECODE_LEVELS níveis).
+ * `stable: false` quando ainda mudava no último nível: não dá para provar que está limpo.
+ */
+function decodePercent(text: string): { text: string; stable: boolean } {
+  let cur = text;
+  for (let i = 0; i < MAX_DECODE_LEVELS; i++) {
+    const next = cur.replace(PERCENT_RUN, decodeRun);
+    if (next === cur) return { text: cur, stable: true };
+    cur = next;
+  }
+  return { text: cur, stable: cur.replace(PERCENT_RUN, decodeRun) === cur };
+}
+
+/** NFKC ("＠" largo vira "@", acento decomposto vira letra única) sem caracteres de formatação (U+200B/U+FEFF somem). */
+const normalizeText = (text: string) => text.normalize("NFKC").replace(CONTROL_FORMAT, "");
+
+/**
+ * Forma dobrada sem decode: entrada limitada a 4x MAX_SCRUB_LENGTH (custo linear e previsível), NFKC, sem Cf.
  */
 function fold(text: string): string {
-  return text.slice(0, 4 * MAX_SCRUB_LENGTH).normalize("NFKC").replace(CONTROL_FORMAT, "");
+  return normalizeText(text.slice(0, 4 * MAX_SCRUB_LENGTH));
+}
+
+/** Forma dobrada com decode de percent em laço antes do NFKC (o decode só encolhe a entrada). */
+function foldDecoded(text: string): { text: string; stable: boolean } {
+  const d = decodePercent(text.slice(0, 4 * MAX_SCRUB_LENGTH));
+  return { text: normalizeText(d.text), stable: d.stable };
 }
 
 const isSpace = (ch: string | undefined) => ch !== undefined && /\s/.test(ch);
@@ -152,65 +189,49 @@ function clip(input: string): string {
 }
 
 /**
- * Aplica os regex de valor numa string solta (dobrada em NFKC e cortada em MAX_SCRUB_LENGTH).
- * `numeric: false` pula CPF, CNPJ, cartão e telefone: para ids de request/trace.
+ * Aplica os regex de valor numa string solta: entrada ≤4x, percent-decode em laço (≤8 níveis),
+ * NFKC, sem Cf, clip e regex. `numeric: false` pula CPF, CNPJ, cartão e telefone: para ids de request/trace.
+ * Texto limpo sai como entrou (50%25 fica 50%25); com PII na forma decodificada sai a forma decodificada redigida.
  */
 export function scrubString(input: string, opts: { numeric?: boolean } = {}): string {
-  // Dobra antes do corte: o teto de MAX_SCRUB_LENGTH vale para a saída (a dobra pode expandir ou encolher).
-  let out = clip(fold(input));
-  out = eraseDbText(out);
-  for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
-  out = scrubKeyed(out);
-  if (opts.numeric !== false) {
-    for (const re of NUMERIC_PATTERNS) out = out.replace(re, REDACTED);
-  }
-  return out;
-}
-
-const PERCENT_RUN = /(?:%[0-9a-fA-F]{2})+/g;
-
-/** Decodifica só as sequências %XX válidas (um "%" solto não impede o resto). */
-function decodeLoose(input: string): string {
-  return input.replace(PERCENT_RUN, (run) => {
-    try {
-      return decodeURIComponent(run);
-    } catch {
-      return run;
+  const run = (folded: string) => {
+    // Dobra antes do corte: o teto de MAX_SCRUB_LENGTH vale para a saída (a dobra pode expandir ou encolher).
+    let out = clip(folded);
+    out = eraseDbText(out);
+    for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
+    out = scrubKeyed(out);
+    if (opts.numeric !== false) {
+      for (const re of NUMERIC_PATTERNS) out = out.replace(re, REDACTED);
     }
-  });
+    return out;
+  };
+  const plain = fold(input);
+  const plainOut = run(plain);
+  const decoded = foldDecoded(input).text;
+  if (decoded === plain) return plainOut;
+  const decodedOut = run(decoded);
+  return decodedOut !== clip(decoded) ? decodedOut : plainOut;
 }
 
-/** Versão de pacote colada ao nome (`core@1.7.30`, `@1.0.0-beta.1`, `core%401.7.30`): só dígitos e pontos depois do "@" ou "%40". */
-const PACKAGE_VERSION = /(?:@|%(?:25){0,3}40)\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
+/** Versão de pacote colada ao nome (`core@1.7.30`, `@1.0.0-beta.1`, `core%401.7.30` já decodificado): só dígitos e pontos depois do "@". */
+const PACKAGE_VERSION = /@\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
 /** Epoch em ms colado ao nome (`a-1700000000000.js`): 13 dígitos começando com 1. Telefone com DDI 55 e cartão de 13 (4…) seguem redigidos. */
 const EPOCH_MS = /(?<!\d)1\d{12}(?!\d)/g;
 
 /**
- * Decodifica até estabilizar (máx. 3 passadas) e testa o segmento em cada forma.
+ * Testa o segmento na forma decodificada (percent em laço, ≤8 níveis) e dobrada (NFKC sem Cf).
  * `frame`: caminho de módulo de frame de stack, onde o hash/epoch de 13 dígitos não é PII.
  * `pkg`: segmento em contexto de pacote (logo depois de `node_modules/` ou `.pnpm/`, ou chunk
  * `node_modules_…`), onde `nome@versão` não é e-mail. Fora disso vale a regra normal.
  */
 function hasPii(segment: string, frame = false, pkg = false): boolean {
-  const neutralize = (text: string) => {
-    let out = text;
-    if (pkg) out = out.replace(PACKAGE_VERSION, "@v");
-    if (frame) out = out.replace(EPOCH_MS, "0");
-    return out;
-  };
-  let cur = segment;
-  for (let i = 0; i < 4; i++) {
-    const probe = neutralize(cur);
-    // scrubString devolve a forma dobrada: compara com ela para texto limpo não virar falso positivo.
-    if (scrubString(probe) !== fold(probe)) return true;
-    const folded = neutralize(fold(cur));
-    if (scrubString(folded) !== folded) return true;
-    const next = decodeLoose(cur);
-    if (next === cur) return false;
-    cur = next;
-  }
-  // Ainda codificado depois das passadas: não dá para provar que está limpo.
-  return /%[0-9a-fA-F]{2}/.test(cur);
+  const { text, stable } = foldDecoded(segment);
+  // Ainda mudando no último nível: não dá para provar que está limpo.
+  if (!stable) return true;
+  let probe = text;
+  if (pkg) probe = probe.replace(PACKAGE_VERSION, "@v");
+  if (frame) probe = probe.replace(EPOCH_MS, "0");
+  return scrubString(probe) !== probe;
 }
 
 /**
