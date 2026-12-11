@@ -39,7 +39,7 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /\b(?:sk|rk|pk)_(?:live|test)_\w+\b/g, // chaves Stripe
   /\bwhsec_\w+\b/g,
   /\b\w+:\/\/[^\s:/]+:[^\s@]+@/g, // URL com senha
-  /[\p{L}\p{N}\p{M}._%+-]{1,64}(?:@|%40)[\p{L}\p{N}\p{M}-]{1,255}\.[\p{L}\p{N}\p{M}.-]{1,255}/gu, // e-mail (Unicode, inclui marcas combinantes: joão@x.com em NFC e NFD; "@" ou "%40" codificado)
+  /[\p{L}\p{N}\p{M}._%+-]{1,64}(?:@|%(?:25){0,3}40)[\p{L}\p{N}\p{M}-]{1,255}(?:\.|%(?:25){0,3}2E)(?:[\p{L}\p{N}\p{M}.-]|%(?:25){0,3}2E){1,255}/giu, // e-mail (Unicode, inclui marcas combinantes: joão@x.com em NFC e NFD; "@" e "." também percent-encoded, até 3 níveis de %25: %40, %2540, %2E)
 ];
 
 /**
@@ -181,7 +181,7 @@ function decodeLoose(input: string): string {
 }
 
 /** Versão de pacote colada ao nome (`core@1.7.30`, `@1.0.0-beta.1`, `core%401.7.30`): só dígitos e pontos depois do "@" ou "%40". */
-const PACKAGE_VERSION = /(?:@|%40)\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
+const PACKAGE_VERSION = /(?:@|%(?:25){0,3}40)\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
 /** Epoch em ms colado ao nome (`a-1700000000000.js`): 13 dígitos começando com 1. Telefone com DDI 55 e cartão de 13 (4…) seguem redigidos. */
 const EPOCH_MS = /(?<!\d)1\d{12}(?!\d)/g;
 

@@ -430,5 +430,23 @@ describe("NFKC no texto (Comandei #13 @036bfd3): ＠ largo e caracteres invisív
   it("%40 sem e-mail em volta não é redigido", () => {
     expect(scrubString("uso em 40%40 dos casos")).toBe("uso em 40%40 dos casos");
   });
+
+  it.each([
+    "joao%2540exemplo.com",
+    "joao%252540exemplo.com",
+    "joao%40exemplo%2Ecom",
+    "joao%40exemplo%2ecom",
+    "joao%2540exemplo%252Ecom",
+    "joao%40sub%2Eexemplo%2Ecom%2Ebr",
+  ])("e-mail com @ ou ponto em %%-encoding (%s) sai inteiro", (email) => {
+    expect(scrubString(`contato ${email} fim`)).toBe("contato [redacted] fim");
+  });
+
+  it("%25 em excesso não trava e não vira e-mail", () => {
+    const t = performance.now();
+    const out = scrubString(`joao${"%25".repeat(2_000)}40exemplo.com`);
+    expect(performance.now() - t).toBeLessThan(200);
+    expect(out).not.toContain("exemplo");
+  });
 });
 
