@@ -205,15 +205,27 @@ describe("correções do ciclo 1 de QA", () => {
   });
 
   it("redact tem orçamento de nós: referências compartilhadas não explodem", () => {
-    let node: Record<string, unknown> = { leaf: 1 };
+    // Medida determinística (sem relógio): conta quantos nós a travessia visita. Cada nó é um Proxy
+    // que soma 1 quando suas chaves são lidas (uma vez por nó visitado). Sem o orçamento o grafo
+    // compartilhado (6 filhos iguais por nível, 8 níveis) seria percorrido 6^8 ≈ 1,7 milhão de vezes.
+    const MAX_NODES = 2_000;
+    let visited = 0;
+    const counted = (target: Record<string, unknown>) =>
+      new Proxy(target, {
+        ownKeys(t) {
+          visited++;
+          return Reflect.ownKeys(t);
+        },
+      });
+    let node: Record<string, unknown> = counted({ leaf: 1 });
     for (let i = 0; i < 8; i++) {
       const next: Record<string, unknown> = {};
       for (let j = 0; j < 6; j++) next[`k${j}`] = node;
-      node = next;
+      node = counted(next);
     }
-    const t = performance.now();
     const out = JSON.stringify(redact(node));
-    expect(performance.now() - t).toBeLessThan(100);
+    expect(visited).toBeGreaterThan(100); // a travessia aconteceu (o teste não é vacuoso)
+    expect(visited).toBeLessThanOrEqual(MAX_NODES);
     expect(out).toContain("[truncated]");
   });
 });
@@ -380,3 +392,73 @@ describe("ciclo 5: corte total depois do marcador, cartão com qualquer separado
     expect(safeErrorMessage(top)).toBe("Error: error");
   });
 });
+
+describe("NFKC no texto (Comandei #13 @036bfd3): ＠ largo e caracteres invisíveis", () => {
+  it.each([
+    ["＠ fullwidth", "joao＠exemplo.com"],
+    ["U+200B no usuário", "jo​ao@exemplo.com"],
+    ["U+200B no domínio", "joao@exe​mplo.com"],
+    ["U+200B depois", "joao@exemplo.com​"],
+    ["U+FEFF no meio", "jo﻿ao@exemplo.com"],
+  ])("e-mail com %s sai redigido", (_nome, texto) => {
+    const out = scrubString(`contato ${texto} fim`);
+    expect(out).not.toContain("jo");
+    expect(out).not.toContain("exemplo");
+    expect(out).toContain("[redacted]");
+  });
+
+  it("texto sem PII só muda na forma (NFKC), sem perder palavras", () => {
+    expect(scrubString("pedido cancelado na mesa 4")).toBe("pedido cancelado na mesa 4");
+  });
+
+  it("e-mail disfarçado em mensagem de exceção também sai", () => {
+    expect(safeErrorMessage(new Error("falha para joao＠exemplo.com"))).not.toContain("joao");
+  });
+
+  it("e-mail depois de muitos invisíveis é pego (o corte vem depois de dobrar)", () => {
+    const out = scrubString(`${"​".repeat(9_000)}joao@exemplo.com`);
+    expect(out).not.toContain("joao");
+    expect(out).not.toContain("exemplo");
+  });
+
+  it("saída tem teto depois de dobrar: ligaduras que expandem não passam de MAX + marca", () => {
+    const out = scrubString("ﬃ ".repeat(50_000));
+    expect(out.length).toBeLessThanOrEqual(8_192 + "[truncated]".length);
+  });
+
+  it("custo linear: 1 MB em menos de 50 ms", () => {
+    for (const big of ["x".repeat(1_000_000), "＠ ".repeat(500_000), "​".repeat(1_000_000)]) {
+      const t = performance.now();
+      scrubString(big);
+      expect(performance.now() - t).toBeLessThan(50);
+    }
+  });
+
+  it.each(["joao%40x.com", "JOAO%40EXEMPLO.COM", "maria.silva%40exemplo.com.br"])("e-mail com @ codificado (%s) em texto sai", (email) => {
+    const out = scrubString(`contato ${email} fim`);
+    expect(out).toBe("contato [redacted] fim");
+  });
+
+  it("%40 sem e-mail em volta não é redigido", () => {
+    expect(scrubString("uso em 40%40 dos casos")).toBe("uso em 40%40 dos casos");
+  });
+
+  it.each([
+    "joao%2540exemplo.com",
+    "joao%252540exemplo.com",
+    "joao%40exemplo%2Ecom",
+    "joao%40exemplo%2ecom",
+    "joao%2540exemplo%252Ecom",
+    "joao%40sub%2Eexemplo%2Ecom%2Ebr",
+  ])("e-mail com @ ou ponto em %%-encoding (%s) sai inteiro", (email) => {
+    expect(scrubString(`contato ${email} fim`)).toBe("contato [redacted] fim");
+  });
+
+  it("%25 em excesso não trava e não vira e-mail", () => {
+    const t = performance.now();
+    const out = scrubString(`joao${"%25".repeat(2_000)}40exemplo.com`);
+    expect(performance.now() - t).toBeLessThan(200);
+    expect(out).not.toContain("exemplo");
+  });
+});
+

@@ -39,7 +39,7 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /\b(?:sk|rk|pk)_(?:live|test)_\w+\b/g, // chaves Stripe
   /\bwhsec_\w+\b/g,
   /\b\w+:\/\/[^\s:/]+:[^\s@]+@/g, // URL com senha
-  /[\p{L}\p{N}\p{M}._%+-]{1,64}@[\p{L}\p{N}\p{M}-]{1,255}\.[\p{L}\p{N}\p{M}.-]{1,255}/gu, // e-mail (Unicode, inclui marcas combinantes: joão@x.com em NFC e NFD)
+  /[\p{L}\p{N}\p{M}._%+-]{1,64}(?:@|%(?:25){0,3}40)[\p{L}\p{N}\p{M}-]{1,255}(?:\.|%(?:25){0,3}2E)(?:[\p{L}\p{N}\p{M}.-]|%(?:25){0,3}2E){1,255}/giu, // e-mail (Unicode, inclui marcas combinantes: joão@x.com em NFC e NFD; "@" e "." também percent-encoded, até 3 níveis de %25: %40, %2540, %2E)
 ];
 
 /**
@@ -122,6 +122,18 @@ export function isBlockedKey(key: string): boolean {
   return BLOCKED_KEY_CONTAINS.some((term) => k.includes(term));
 }
 
+/** Caracteres de formatação invisíveis (U+200B, U+FEFF, soft hyphen…): não contam para casar PII. */
+const CONTROL_FORMAT = /\p{Cf}/gu;
+
+/**
+ * Forma dobrada: NFKC ("＠" largo vira "@", acento decomposto vira letra única) sem caracteres de
+ * formatação (U+200B/U+FEFF no meio do e-mail somem). A entrada é limitada a 4x MAX_SCRUB_LENGTH
+ * antes de normalizar, para o custo ser linear e previsível.
+ */
+function fold(text: string): string {
+  return text.slice(0, 4 * MAX_SCRUB_LENGTH).normalize("NFKC").replace(CONTROL_FORMAT, "");
+}
+
 const isSpace = (ch: string | undefined) => ch !== undefined && /\s/.test(ch);
 const isPhoneChar = (ch: string) => /[\s\d()+.\-]/.test(ch);
 
@@ -140,12 +152,12 @@ function clip(input: string): string {
 }
 
 /**
- * Aplica os regex de valor numa string solta (cortada em MAX_SCRUB_LENGTH).
+ * Aplica os regex de valor numa string solta (dobrada em NFKC e cortada em MAX_SCRUB_LENGTH).
  * `numeric: false` pula CPF, CNPJ, cartão e telefone: para ids de request/trace.
  */
 export function scrubString(input: string, opts: { numeric?: boolean } = {}): string {
-  // NFC: acento decomposto (NFD) vira letra única, então os regex enxergam a mesma forma.
-  let out = clip(input).normalize("NFC");
+  // Dobra antes do corte: o teto de MAX_SCRUB_LENGTH vale para a saída (a dobra pode expandir ou encolher).
+  let out = clip(fold(input));
   out = eraseDbText(out);
   for (const re of TOKEN_PATTERNS) out = out.replace(re, REDACTED);
   out = scrubKeyed(out);
@@ -168,10 +180,8 @@ function decodeLoose(input: string): string {
   });
 }
 
-/** Caracteres de formatação invisíveis (U+200B, U+FEFF, soft hyphen…): não contam para casar PII. */
-const CONTROL_FORMAT = /\p{Cf}/gu;
-/** Versão de pacote colada ao nome (`core@1.7.30`, `@1.0.0-beta.1`): só dígitos e pontos depois do "@". */
-const PACKAGE_VERSION = /@\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
+/** Versão de pacote colada ao nome (`core@1.7.30`, `@1.0.0-beta.1`, `core%401.7.30`): só dígitos e pontos depois do "@" ou "%40". */
+const PACKAGE_VERSION = /(?:@|%(?:25){0,3}40)\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
 /** Epoch em ms colado ao nome (`a-1700000000000.js`): 13 dígitos começando com 1. Telefone com DDI 55 e cartão de 13 (4…) seguem redigidos. */
 const EPOCH_MS = /(?<!\d)1\d{12}(?!\d)/g;
 
@@ -188,14 +198,11 @@ function hasPii(segment: string, frame = false, pkg = false): boolean {
     if (frame) out = out.replace(EPOCH_MS, "0");
     return out;
   };
-  // Forma dobrada: NFKC (＠ largo vira @) sem caracteres de formatação (\p{Cf}, ex.: U+200B no meio do e-mail).
-  // Entrada limitada para o custo da normalização não crescer com segmento gigante.
-  const fold = (text: string) => text.slice(0, 4 * MAX_SCRUB_LENGTH).normalize("NFKC").replace(CONTROL_FORMAT, "");
   let cur = segment;
   for (let i = 0; i < 4; i++) {
     const probe = neutralize(cur);
-    // scrubString devolve NFC: compara com a forma NFC para texto NFD limpo não virar falso positivo.
-    if (scrubString(probe) !== probe.normalize("NFC")) return true;
+    // scrubString devolve a forma dobrada: compara com ela para texto limpo não virar falso positivo.
+    if (scrubString(probe) !== fold(probe)) return true;
     const folded = neutralize(fold(cur));
     if (scrubString(folded) !== folded) return true;
     const next = decodeLoose(cur);

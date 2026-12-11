@@ -143,6 +143,21 @@ describe("frames: só query e fragmento saem; o caminho fica", () => {
     ]);
   });
 
+  it("pacote com @ codificado (%40) em node_modules segue inteiro; e-mail %40 fora de pacote sai", () => {
+    const frames = framesOf([
+      { filename: "/app/node_modules/core%401.7.30/dist/x.js" },
+      { filename: "/app/node_modules/core%2540" + "1.7.30/dist/x.js" },
+      { filename: "/app/joao%40x.com/a.js" },
+      { filename: "/app/joao%2540x%2Ecom/a.js" },
+    ]);
+    expect(frames.map((f) => f.filename)).toEqual([
+      "/app/node_modules/core%401.7.30/dist/x.js",
+      "/app/node_modules/core%2540" + "1.7.30/dist/x.js",
+      "/app/:redacted/a.js",
+      "/app/:redacted/a.js",
+    ]);
+  });
+
   it("scrubUrl sem a opção continua igual: nome@versão em caminho de URL é tratado como e-mail", () => {
     expect(scrubUrl("/p/core@1.7.30/x")).toBe("/p/:redacted/x");
     expect(scrubUrl("/p/node_modules/core@1.7.30/x", { packages: true })).toBe("/p/node_modules/core@1.7.30/x");
