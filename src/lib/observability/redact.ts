@@ -168,12 +168,36 @@ function decodeLoose(input: string): string {
   });
 }
 
-/** Decodifica até estabilizar (máx. 3 passadas) e testa o segmento em cada forma. */
-function hasPii(segment: string): boolean {
+/** Caracteres de formatação invisíveis (U+200B, U+FEFF, soft hyphen…): não contam para casar PII. */
+const CONTROL_FORMAT = /\p{Cf}/gu;
+/** Versão de pacote colada ao nome (`core@1.7.30`, `@1.0.0-beta.1`): só dígitos e pontos depois do "@". */
+const PACKAGE_VERSION = /@\d+(?:\.\d+)+(?:-[\w.]+)?(?![\p{L}\p{N}])/gu;
+/** Epoch em ms colado ao nome (`a-1700000000000.js`): 13 dígitos começando com 1. Telefone com DDI 55 e cartão de 13 (4…) seguem redigidos. */
+const EPOCH_MS = /(?<!\d)1\d{12}(?!\d)/g;
+
+/**
+ * Decodifica até estabilizar (máx. 3 passadas) e testa o segmento em cada forma.
+ * `frame`: caminho de módulo de frame de stack, onde o hash/epoch de 13 dígitos não é PII.
+ * `pkg`: segmento em contexto de pacote (logo depois de `node_modules/` ou `.pnpm/`, ou chunk
+ * `node_modules_…`), onde `nome@versão` não é e-mail. Fora disso vale a regra normal.
+ */
+function hasPii(segment: string, frame = false, pkg = false): boolean {
+  const neutralize = (text: string) => {
+    let out = text;
+    if (pkg) out = out.replace(PACKAGE_VERSION, "@v");
+    if (frame) out = out.replace(EPOCH_MS, "0");
+    return out;
+  };
+  // Forma dobrada: NFKC (＠ largo vira @) sem caracteres de formatação (\p{Cf}, ex.: U+200B no meio do e-mail).
+  // Entrada limitada para o custo da normalização não crescer com segmento gigante.
+  const fold = (text: string) => text.slice(0, 4 * MAX_SCRUB_LENGTH).normalize("NFKC").replace(CONTROL_FORMAT, "");
   let cur = segment;
   for (let i = 0; i < 4; i++) {
+    const probe = neutralize(cur);
     // scrubString devolve NFC: compara com a forma NFC para texto NFD limpo não virar falso positivo.
-    if (scrubString(cur) !== cur.normalize("NFC")) return true;
+    if (scrubString(probe) !== probe.normalize("NFC")) return true;
+    const folded = neutralize(fold(cur));
+    if (scrubString(folded) !== folded) return true;
     const next = decodeLoose(cur);
     if (next === cur) return false;
     cur = next;
@@ -182,13 +206,24 @@ function hasPii(segment: string): boolean {
   return /%[0-9a-fA-F]{2}/.test(cur);
 }
 
-/** Remove query e fragmento; segmentos de path com PII viram `:redacted`. */
-export function scrubUrl(input: string): string {
-  const scrubPath = (path: string) =>
-    path
+/**
+ * Remove query e fragmento; segmentos de path com PII viram `:redacted`.
+ * `packages: true` (caminho de arquivo em frame de stack): epoch de 13 dígitos fica, e
+ * `nome@versão` fica em contexto de pacote (depois de `node_modules/`/`.pnpm/` ou em `node_modules_`).
+ */
+export function scrubUrl(input: string, opts: { packages?: boolean } = {}): string {
+  const frame = opts.packages === true;
+  const scrubPath = (path: string) => {
+    let prev = "";
+    return path
       .split("/")
-      .map((seg) => (hasPii(seg) ? ":redacted" : seg))
+      .map((seg) => {
+        const pkg = frame && (prev === "node_modules" || prev === ".pnpm" || seg.includes("node_modules_"));
+        prev = seg;
+        return hasPii(seg, frame, pkg) ? ":redacted" : seg;
+      })
       .join("/");
+  };
 
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(input)) {
     try {
