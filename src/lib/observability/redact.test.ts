@@ -380,3 +380,45 @@ describe("ciclo 5: corte total depois do marcador, cartão com qualquer separado
     expect(safeErrorMessage(top)).toBe("Error: error");
   });
 });
+
+describe("NFKC no texto (Comandei #13 @036bfd3): ＠ largo e caracteres invisíveis", () => {
+  it.each([
+    ["＠ fullwidth", "joao＠exemplo.com"],
+    ["U+200B no usuário", "jo​ao@exemplo.com"],
+    ["U+200B no domínio", "joao@exe​mplo.com"],
+    ["U+200B depois", "joao@exemplo.com​"],
+    ["U+FEFF no meio", "jo﻿ao@exemplo.com"],
+  ])("e-mail com %s sai redigido", (_nome, texto) => {
+    const out = scrubString(`contato ${texto} fim`);
+    expect(out).not.toContain("jo");
+    expect(out).not.toContain("exemplo");
+    expect(out).toContain("[redacted]");
+  });
+
+  it("texto sem PII só muda na forma (NFKC), sem perder palavras", () => {
+    expect(scrubString("pedido cancelado na mesa 4")).toBe("pedido cancelado na mesa 4");
+  });
+
+  it("e-mail disfarçado em mensagem de exceção também sai", () => {
+    expect(safeErrorMessage(new Error("falha para joao＠exemplo.com"))).not.toContain("joao");
+  });
+
+  it("e-mail depois de muitos invisíveis é pego (o corte vem depois de dobrar)", () => {
+    const out = scrubString(`${"​".repeat(9_000)}joao@exemplo.com`);
+    expect(out).not.toContain("joao");
+    expect(out).not.toContain("exemplo");
+  });
+
+  it("saída tem teto depois de dobrar: ligaduras que expandem não passam de MAX + marca", () => {
+    const out = scrubString("ﬃ ".repeat(50_000));
+    expect(out.length).toBeLessThanOrEqual(8_192 + "[truncated]".length);
+  });
+
+  it("custo linear: 1 MB em menos de 50 ms", () => {
+    for (const big of ["x".repeat(1_000_000), "＠ ".repeat(500_000), "​".repeat(1_000_000)]) {
+      const t = performance.now();
+      scrubString(big);
+      expect(performance.now() - t).toBeLessThan(50);
+    }
+  });
+});
