@@ -205,15 +205,27 @@ describe("correções do ciclo 1 de QA", () => {
   });
 
   it("redact tem orçamento de nós: referências compartilhadas não explodem", () => {
-    let node: Record<string, unknown> = { leaf: 1 };
+    // Medida determinística (sem relógio): conta quantos nós a travessia visita. Cada nó é um Proxy
+    // que soma 1 quando suas chaves são lidas (uma vez por nó visitado). Sem o orçamento o grafo
+    // compartilhado (6 filhos iguais por nível, 8 níveis) seria percorrido 6^8 ≈ 1,7 milhão de vezes.
+    const MAX_NODES = 2_000;
+    let visited = 0;
+    const counted = (target: Record<string, unknown>) =>
+      new Proxy(target, {
+        ownKeys(t) {
+          visited++;
+          return Reflect.ownKeys(t);
+        },
+      });
+    let node: Record<string, unknown> = counted({ leaf: 1 });
     for (let i = 0; i < 8; i++) {
       const next: Record<string, unknown> = {};
       for (let j = 0; j < 6; j++) next[`k${j}`] = node;
-      node = next;
+      node = counted(next);
     }
-    const t = performance.now();
     const out = JSON.stringify(redact(node));
-    expect(performance.now() - t).toBeLessThan(100);
+    expect(visited).toBeGreaterThan(100); // a travessia aconteceu (o teste não é vacuoso)
+    expect(visited).toBeLessThanOrEqual(MAX_NODES);
     expect(out).toContain("[truncated]");
   });
 });
