@@ -126,6 +126,23 @@ describe("frames: só query e fragmento saem; o caminho fica", () => {
     ]);
   });
 
+  it("e-mail disfarçado (＠ largo, caractere invisível) no caminho do frame sai; pacote e epoch seguem", () => {
+    const frames = framesOf([
+      { filename: "/joao＠x.com/a.js" },
+      { filename: "/jo\u200bao@x.com/a.js" },
+      { filename: "/app/node_modules/core@1.7.30/dist/x.js" },
+      { filename: "/app/node_modules/@sentry/nextjs/x.js" },
+      { filename: "/_next/static/chunks/a-1700000000000.js" },
+    ]);
+    expect(frames.map((f) => f.filename)).toEqual([
+      "/:redacted/a.js",
+      "/:redacted/a.js",
+      "/app/node_modules/core@1.7.30/dist/x.js",
+      "/app/node_modules/@sentry/nextjs/x.js",
+      "/_next/static/chunks/a-1700000000000.js",
+    ]);
+  });
+
   it("scrubUrl sem a opção continua igual: nome@versão em caminho de URL é tratado como e-mail", () => {
     expect(scrubUrl("/p/core@1.7.30/x")).toBe("/p/:redacted/x");
     expect(scrubUrl("/p/node_modules/core@1.7.30/x", { packages: true })).toBe("/p/node_modules/core@1.7.30/x");
