@@ -421,4 +421,14 @@ describe("NFKC no texto (Comandei #13 @036bfd3): ＠ largo e caracteres invisív
       expect(performance.now() - t).toBeLessThan(50);
     }
   });
+
+  it.each(["joao%40x.com", "JOAO%40EXEMPLO.COM", "maria.silva%40exemplo.com.br"])("e-mail com @ codificado (%s) em texto sai", (email) => {
+    const out = scrubString(`contato ${email} fim`);
+    expect(out).toBe("contato [redacted] fim");
+  });
+
+  it("%40 sem e-mail em volta não é redigido", () => {
+    expect(scrubString("uso em 40%40 dos casos")).toBe("uso em 40%40 dos casos");
+  });
 });
+
